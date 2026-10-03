@@ -43,8 +43,8 @@ suite('extension manifest', () => {
     assert.strictEqual(manifest.displayName, 'Playwright CodeLens Runner');
   });
 
-  test('declares the 4.6.0 release and platform floors', () => {
-    assert.strictEqual(manifest.version, '4.6.0');
+  test('declares the 4.7.0 release and platform floors', () => {
+    assert.strictEqual(manifest.version, '4.7.0');
     assert.strictEqual(manifest.engines?.vscode, '^1.125.0');
     assert.strictEqual(manifest.engines?.node, '>=22.13.0');
   });
@@ -135,6 +135,9 @@ suite('extension manifest', () => {
       'playwrightCodeLensRunner.stopReportServer',
       'playwrightCodeLensRunner.restartReportServer',
       'playwrightCodeLensRunner.stopInteractiveSession',
+      'playwrightCodeLensRunner.updateSnapshots',
+      'playwrightCodeLensRunner.install',
+      'playwrightCodeLensRunner.installBrowsers',
     ]) {
       assert.ok(commands.has(command), `${command} is contributed`);
     }
@@ -142,6 +145,9 @@ suite('extension manifest', () => {
 
   test('contributes companion defaults and the Playwright Activity Bar views', () => {
     const properties = manifest.contributes?.configuration?.[0].properties ?? {};
+    assert.strictEqual(properties['playwrightCodeLensRunner.executionDecorations.enabled']?.default, true);
+    assert.strictEqual(properties['playwrightCodeLensRunner.updateSnapshots']?.default, 'none');
+    assert.deepStrictEqual(properties['playwrightCodeLensRunner.updateSnapshots']?.enum, ['none', 'all', 'changed', 'missing']);
     assert.strictEqual(properties['playwrightCodeLensRunner.companion.showCliOutput']?.default, 'on-run');
     assert.deepStrictEqual(properties['playwrightCodeLensRunner.companion.showCliOutput']?.enum, ['on-run', 'on-failure', 'never']);
     assert.strictEqual(properties['playwrightCodeLensRunner.companion.browser']?.default, 'config');

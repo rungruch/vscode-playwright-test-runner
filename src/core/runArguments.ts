@@ -24,6 +24,8 @@ export interface UiArgumentOptions {
   uiHost?: string;
   /** Named UI profile port; supplied only for explicitly selected profiles. */
   uiPort?: number;
+  /** Update snapshot expectations during test execution. */
+  updateSnapshots?: 'all' | 'changed' | 'missing' | 'none' | boolean;
 }
 
 export type FlakeLabSizePreset = 'quick' | 'standard' | 'deep' | 'custom';
@@ -165,6 +167,11 @@ export function buildCompanionTestArguments(selection: RunSelection, options: Ui
   if (selection.titleFilters.length > 0) {
     args.push('--grep', combineFilters(selection.titleFilters));
   }
+  if (options.updateSnapshots === true || options.updateSnapshots === 'all') {
+    args.push('--update-snapshots');
+  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'none') {
+    args.push(`--update-snapshots=${options.updateSnapshots}`);
+  }
   return args;
 }
 
@@ -228,6 +235,11 @@ function buildInteractiveArguments(
   }
   if (selection.titleFilters.length > 0) {
     args.push('--grep', combineFilters(selection.titleFilters));
+  }
+  if (options.updateSnapshots === true || options.updateSnapshots === 'all') {
+    args.push('--update-snapshots');
+  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'none') {
+    args.push(`--update-snapshots=${options.updateSnapshots}`);
   }
   return args;
 }

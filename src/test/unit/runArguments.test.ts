@@ -345,4 +345,30 @@ suite('runArguments', () => {
     assert.strictEqual(resolveFlakeLabRepeatEach('custom', 15), 15);
     assert.strictEqual(resolveFlakeLabRepeatEach(undefined, 8), 8);
   });
+
+  test('injects --update-snapshots into companion and interactive arguments', () => {
+    const companionAll = buildCompanionTestArguments(
+      { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
+      { cwd: '/ws', updateSnapshots: true },
+    );
+    assert.ok(companionAll.includes('--update-snapshots'));
+
+    const companionMissing = buildCompanionTestArguments(
+      { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
+      { cwd: '/ws', updateSnapshots: 'missing' },
+    );
+    assert.ok(companionMissing.includes('--update-snapshots=missing'));
+
+    const companionNone = buildCompanionTestArguments(
+      { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
+      { cwd: '/ws', updateSnapshots: 'none' },
+    );
+    assert.ok(!companionNone.some((arg) => arg.includes('update-snapshots')));
+
+    const uiAll = buildUiArguments(
+      { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
+      { cwd: '/ws', updateSnapshots: 'all' },
+    );
+    assert.ok(uiAll.includes('--update-snapshots'));
+  });
 });

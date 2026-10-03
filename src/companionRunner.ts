@@ -18,6 +18,9 @@ import { CompanionCliRunRequest, CompanionRunSummary } from './core/companionTyp
 import { combineRunBatches } from './core/companionBatches';
 import { quoteForTerminal } from './core/terminalQuote';
 import { spawnCommand } from './executor';
+import { ExecutionDecorationsManager } from './executionDecorations';
+import { isMissingBrowserError } from './core/installCommands';
+import { notifyMissingBrowser } from './installer';
 import { RunTarget } from './runTarget';
 import { Settings } from './settings';
 
@@ -54,7 +57,10 @@ export class CompanionCliRunner implements vscode.Disposable {
   readonly onDidChange = this.emitter.event;
   readonly onDidChangeTests = this.testsEmitter.event;
 
-  constructor(private readonly context: vscode.ExtensionContext) {
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly executionDecorations?: ExecutionDecorationsManager,
+  ) {
     this.reporterPath = context.asAbsolutePath(path.join('dist', 'companionReporter.cjs'));
     this.latest = context.workspaceState.get<CompanionRunSummary>(LATEST_RUN_STATE_KEY);
     const saved = context.workspaceState.get<CompanionRunSummary[]>(RUN_HISTORY_STATE_KEY);
@@ -154,6 +160,7 @@ export class CompanionCliRunner implements vscode.Disposable {
       void this.showOutput(id);
     }
 
+    this.executionDecorations?.clearAll();
     const baseSummary = summary;
     let currentBatch = summary;
     const completedBatches: CompanionRunSummary[] = [];
@@ -181,6 +188,7 @@ export class CompanionCliRunner implements vscode.Disposable {
       summary = { ...combineRunBatches(baseSummary, completedBatches, next, queuedTests), output: collectedOutput };
       this.updateSummary(summary, settings.sidebarHistorySize);
       this.publish(summary);
+      this.executionDecorations?.updateSteps(liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
     };
     let liveTimer: NodeJS.Timeout | undefined;
     const clearLiveTimer = () => {
@@ -206,7 +214,14 @@ export class CompanionCliRunner implements vscode.Disposable {
       if (decoded.events.length > 0) {
         if (liveTracker.ingest(decoded.events)) {
           scheduleLive();
+          const hasStepEvents = decoded.events.some((e) => e.type === 'stepBegin' || e.type === 'stepEnd');
+          if (hasStepEvents) {
+            this.executionDecorations?.updateSteps(liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
+          }
         }
+      }
+      if (isMissingBrowserError(text)) {
+        void notifyMissingBrowser(target.workspaceFolder);
       }
     };
     try {
@@ -313,6 +328,7 @@ export class CompanionCliRunner implements vscode.Disposable {
       }
       return summary;
     } finally {
+      this.executionDecorations?.clearActive();
       clearLiveTimer();
       cancellationListener?.dispose();
       source.dispose();

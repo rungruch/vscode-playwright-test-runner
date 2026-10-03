@@ -51,11 +51,13 @@ suite('Playwright CodeLens Runner extension', () => {
       'playwrightCodeLensRunner.showDiscoveryDetails',
       'playwrightCodeLensRunner.retryDiscovery',
       'playwrightCodeLensRunner.selectConfig',
+      'playwrightCodeLensRunner.updateSnapshots',
+      'playwrightCodeLensRunner.install',
+      'playwrightCodeLensRunner.installBrowsers',
     ]) {
       assert.ok(commands.has(command), `${command} is registered`);
     }
     assert.ok(!commands.has('playwrightCodeLensRunner.importJsonReport'));
-    assert.ok(!commands.has('playwrightCodeLensRunner.updateSnapshots'));
   });
 
   test('retains no legacy command identifiers', async () => {

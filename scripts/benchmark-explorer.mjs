@@ -12,9 +12,12 @@ import { build, version as esbuildVersion } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
+const inputFiles = ['benchmarks/baselines/explorer-results-before.cjs', 'src/core/explorerResults.ts',
+  'src/core/testIdentity.ts', 'src/core/explorerTree.ts', 'scripts/benchmark-explorer.mjs'];
+const hashes = await inputHashes();
 const { explorerResults: before } = require('../benchmarks/baselines/explorer-results-before.cjs');
-const { ExplorerResultProjector } = await loadCandidate();
-const { explorerTree } = require('../out/core/explorerTree.js');
+const { ExplorerResultProjector, explorerTree } = await loadCandidate();
+assert.deepStrictEqual(await inputHashes(), hashes, 'benchmark inputs changed during compilation; rerun');
 const { values } = parseArgs({ options: {
   sizes: { type: 'string', default: '1000,10000,30000' },
   samples: { type: 'string', default: '31' },
@@ -62,11 +65,7 @@ for (const count of sizes) {
   }
 }
 
-const hashes = {};
-for (const file of ['benchmarks/baselines/explorer-results-before.cjs', 'src/core/explorerResults.ts',
-  'src/core/testIdentity.ts', 'src/core/explorerTree.ts', 'scripts/benchmark-explorer.mjs']) {
-  hashes[file] = createHash('sha256').update(await fs.readFile(path.join(root, file))).digest('hex');
-}
+assert.deepStrictEqual(await inputHashes(), hashes, 'benchmark inputs changed during measurement; rerun');
 const report = {
   capturedAt: new Date().toISOString(),
   environment: { node: process.version, esbuild: esbuildVersion, platform: process.platform, arch: process.arch,
@@ -92,13 +91,18 @@ function statistics(times) {
     minMs: sorted[0], maxMs: sorted.at(-1), samplesMs: times };
 }
 
+async function inputHashes() {
+  return Object.fromEntries(await Promise.all(inputFiles.map(async file => [file,
+    createHash('sha256').update(await fs.readFile(path.join(root, file))).digest('hex')])));
+}
+
 async function loadCandidate() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-explorer-benchmark-'));
   try {
-    const outfile = path.join(directory, 'candidate.cjs');
-    await build({ entryPoints: [path.join(root, 'src/core/explorerResults.ts')], outfile,
+    await build({ entryPoints: { candidate: path.join(root, 'src/core/explorerResults.ts'),
+      tree: path.join(root, 'src/core/explorerTree.ts') }, outdir: directory, outExtension: { '.js': '.cjs' },
       bundle: true, platform: 'node', format: 'cjs', target: 'es2022' });
-    return require(outfile);
+    return { ...require(path.join(directory, 'candidate.cjs')), ...require(path.join(directory, 'tree.cjs')) };
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

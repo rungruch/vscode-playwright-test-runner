@@ -35,6 +35,15 @@ interface ReporterTestResult {
   errors?: Array<{ message?: string; stack?: string; value?: string }>;
 }
 
+interface ReporterTestStep {
+  title: string;
+  category: string;
+  duration: number;
+  location?: { file?: string; line?: number; column?: number };
+  titlePath?(): string[];
+  error?: { message?: string };
+}
+
 /** Playwright-side reporter that emits private lifecycle events for managed sidebar runs. */
 export default class CompanionReporter {
   private readonly runId = process.env[COMPANION_REPORTER_RUN_ID_ENV];
@@ -83,6 +92,39 @@ export default class CompanionReporter {
       durationMs: result.duration ?? 0,
       error: reporterError(result),
       willRetry: test.outcome() === 'unexpected' && test.results.length <= test.retries,
+    });
+  }
+
+  onStepBegin(test: ReporterTestCase, _result: ReporterTestResult, step: ReporterTestStep): void {
+    if (!this.runId || !step.location?.file || !step.location?.line) {
+      return;
+    }
+    const stepId = `${test.id}:${step.titlePath ? step.titlePath().join(' > ') : step.title}:${step.location.line}`;
+    this.emit({
+      version: COMPANION_REPORTER_EVENT_VERSION,
+      runId: this.runId,
+      type: 'stepBegin',
+      testId: test.id,
+      stepId,
+      title: step.title,
+      category: step.category,
+      location: step.location,
+    });
+  }
+
+  onStepEnd(test: ReporterTestCase, _result: ReporterTestResult, step: ReporterTestStep): void {
+    if (!this.runId || !step.location?.file || !step.location?.line) {
+      return;
+    }
+    const stepId = `${test.id}:${step.titlePath ? step.titlePath().join(' > ') : step.title}:${step.location.line}`;
+    this.emit({
+      version: COMPANION_REPORTER_EVENT_VERSION,
+      runId: this.runId,
+      type: 'stepEnd',
+      testId: test.id,
+      stepId,
+      durationMs: step.duration,
+      error: step.error?.message,
     });
   }
 

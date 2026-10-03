@@ -9,6 +9,7 @@ import { OfficialPlaywrightBridge } from './officialPlaywrightBridge';
 import { ProjectPicker } from './projectPicker';
 import { ReportSessionManager } from './reportSession';
 import { PlaywrightDiagnosticsManager } from './diagnostics';
+import { ExecutionDecorationsManager } from './executionDecorations';
 import { PlaywrightSidebar } from './sidebar';
 import { registerTerminalLinkProvider } from './terminalLinkProvider';
 import { PlaywrightTestExplorer } from './testExplorer';
@@ -31,7 +32,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   const discovery = new DiscoveryService(context);
   const projects = new ProjectPicker(context, discovery);
   const bridge = new OfficialPlaywrightBridge();
-  const runner = new CompanionCliRunner(context);
+  const executionDecorations = new ExecutionDecorationsManager();
+  const runner = new CompanionCliRunner(context, executionDecorations);
   const artifacts = new ArtifactService();
   const sessions = new InteractiveSessionManager();
   const reportSession = new ReportSessionManager();
@@ -44,7 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     diagnostics.updateFromDiscovery(e.target, e.model, e.error, e.scopeFile);
   });
 
-  context.subscriptions.push(explorer, discovery, runner, artifacts, sessions, reportSession, diagnostics, terminalLinks);
+  context.subscriptions.push(explorer, discovery, runner, executionDecorations, artifacts, sessions, reportSession, diagnostics, terminalLinks);
   registerCommands({ context, discovery, bridge, projects, runner, artifacts, sessions, reportSession, sidebar, explorer });
   registerCodeLensSupport(context, discovery, runner);
 

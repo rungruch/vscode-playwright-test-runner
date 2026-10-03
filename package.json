@@ -2,7 +2,7 @@
   "name": "playwright-codelens-runner",
   "displayName": "Playwright CodeLens Runner",
   "description": "Playwright CodeLens actions with companion or official Run, official Debug, and scoped Inspector/UI commands",
-  "version": "4.6.0",
+  "version": "4.7.0",
   "publisher": "rungruch",
   "author": {
     "name": "rungruch"
@@ -488,6 +488,22 @@
             "default": false,
             "markdownDescription": "Allow provisional actions for unbound test/it/describe calls in files without a Playwright config or recognized Playwright/fixture imports. Enable for custom wrappers; companion commands still verify CLI ownership before execution.",
             "scope": "resource"
+          },
+          "playwrightCodeLensRunner.executionDecorations.enabled": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "Shows live execution status and duration decorations directly on test code lines during companion runs."
+          },
+          "playwrightCodeLensRunner.updateSnapshots": {
+            "type": "string",
+            "enum": [
+              "none",
+              "all",
+              "changed",
+              "missing"
+            ],
+            "default": "none",
+            "markdownDescription": "Controls whether Playwright updates snapshot comparisons (screenshots and aria snapshots) during runs."
           }
         }
       }
@@ -498,6 +514,23 @@
         "title": "Show Test Run Output",
         "category": "Playwright",
         "icon": "$(output)"
+      },
+      {
+        "command": "playwrightCodeLensRunner.updateSnapshots",
+        "title": "Update Snapshots",
+        "category": "Playwright",
+        "icon": "$(camera)"
+      },
+      {
+        "command": "playwrightCodeLensRunner.install",
+        "title": "Install Playwright",
+        "category": "Playwright"
+      },
+      {
+        "command": "playwrightCodeLensRunner.installBrowsers",
+        "title": "Install Browsers",
+        "category": "Playwright",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "playwrightCodeLensRunner.refreshTests",
@@ -877,6 +910,11 @@
           "command": "playwrightCodeLensRunner.refreshTestExplorer",
           "when": "view == playwrightCodeLensRunner.testsView",
           "group": "navigation@0"
+        },
+        {
+          "command": "playwrightCodeLensRunner.installBrowsers",
+          "when": "view == playwrightCodeLensRunner.testsView",
+          "group": "companion@4"
         }
       ],
       "view/item/context": [
@@ -979,6 +1017,11 @@
           "command": "playwrightCodeLensRunner.explorerDiscoveryDetails",
           "when": "view == playwrightCodeLensRunner.testsView && viewItem == playwrightExplorer.config",
           "group": "navigation@2"
+        },
+        {
+          "command": "playwrightCodeLensRunner.updateSnapshots",
+          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/",
+          "group": "companion@3"
         }
       ],
       "commandPalette": [
@@ -1092,7 +1135,7 @@
     "test": "npm run test:unit && npm run test:extension",
     "test:unit": "npm run test:compile && mocha --config .mocharc.json",
     "benchmark:core": "npm run test:compile && node scripts/benchmark-core.mjs",
-    "benchmark:explorer": "npm run test:compile && node scripts/benchmark-explorer.mjs",
+    "benchmark:explorer": "node scripts/benchmark-explorer.mjs",
     "test:extension": "npm run package && npm run test:compile && npm run test:fixture && npm run test:reporter && vscode-test",
     "test:compile": "node scripts/clean-test-output.mjs && tsc -p ./ --stableTypeOrdering",
     "test:fixture": "npm ci --prefix fixtures/basic --ignore-scripts && npm ci --prefix fixtures/multipkg --ignore-scripts && npm ci --prefix fixtures/pw138 --ignore-scripts",

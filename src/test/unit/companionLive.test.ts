@@ -7,6 +7,8 @@ import {
   CompanionReporterTest,
   CompanionReporterTestBeginEvent,
   CompanionReporterTestEndEvent,
+  CompanionReporterStepBeginEvent,
+  CompanionReporterStepEndEvent,
   COMPANION_REPORTER_EVENT_PREFIX,
   COMPANION_REPORTER_EVENT_VERSION,
 } from '../../core/companionLive';
@@ -235,6 +237,55 @@ suite('companion live reporter events', () => {
     assert.strictEqual(summary.failed, 0);
     assert.strictEqual(summary.tests?.find((test) => test.line === 1)?.status, 'passed');
     assert.strictEqual(summary.tests?.find((test) => test.line === 2)?.status, 'pending');
+  });
+
+  test('tracks active and completed steps accurately during execution', () => {
+    const testCase = reporterTest('stepped', 1);
+    const tracker = new CompanionLiveRunTracker('/workspace');
+    tracker.ingest([planEvent([testCase]), beginEvent(testCase, 0)]);
+
+    const stepBegin: CompanionReporterStepBeginEvent = {
+      version: COMPANION_REPORTER_EVENT_VERSION,
+      runId: RUN_ID,
+      type: 'stepBegin',
+      testId: testCase.id,
+      stepId: `${testCase.id}:step1:12`,
+      title: 'page.goto',
+      category: 'pw:api',
+      location: { file: 'tests/example.spec.ts', line: 12, column: 5 },
+    };
+
+    tracker.ingest([stepBegin]);
+    assert.strictEqual(tracker.getActiveSteps().length, 1);
+    assert.strictEqual(tracker.getActiveSteps()[0].line, 12);
+    assert.strictEqual(tracker.getCompletedSteps().length, 0);
+
+    const stepEnd: CompanionReporterStepEndEvent = {
+      version: COMPANION_REPORTER_EVENT_VERSION,
+      runId: RUN_ID,
+      type: 'stepEnd',
+      testId: testCase.id,
+      stepId: `${testCase.id}:step1:12`,
+      durationMs: 42,
+    };
+
+    tracker.ingest([stepEnd]);
+    assert.strictEqual(tracker.getActiveSteps().length, 0);
+    assert.strictEqual(tracker.getCompletedSteps().length, 1);
+    assert.strictEqual(tracker.getCompletedSteps()[0].durationMs, 42);
+    assert.strictEqual(tracker.getCompletedSteps()[0].count, 1);
+
+    // Repeat step on same line (e.g. loop)
+    tracker.ingest([stepBegin, stepEnd]);
+    assert.strictEqual(tracker.getCompletedSteps().length, 1);
+    assert.strictEqual(tracker.getCompletedSteps()[0].durationMs, 84);
+    assert.strictEqual(tracker.getCompletedSteps()[0].count, 2);
+
+    // Ending the test clears any remaining active steps
+    tracker.ingest([stepBegin]);
+    assert.strictEqual(tracker.getActiveSteps().length, 1);
+    tracker.ingest([endEvent(testCase, 'passed', 'expected')]);
+    assert.strictEqual(tracker.getActiveSteps().length, 0);
   });
 });
 

@@ -49,10 +49,37 @@ export interface CompanionReporterTestEndEvent extends CompanionReporterEventBas
   willRetry: boolean;
 }
 
+export interface CompanionReporterStepBeginEvent extends CompanionReporterEventBase {
+  type: 'stepBegin';
+  testId: string;
+  stepId: string;
+  title: string;
+  category: string;
+  location?: { file?: string; line?: number; column?: number };
+}
+
+export interface CompanionReporterStepEndEvent extends CompanionReporterEventBase {
+  type: 'stepEnd';
+  testId: string;
+  stepId: string;
+  durationMs: number;
+  error?: string;
+}
+
 export type CompanionReporterEvent =
   | CompanionReporterPlanEvent
   | CompanionReporterTestBeginEvent
-  | CompanionReporterTestEndEvent;
+  | CompanionReporterTestEndEvent
+  | CompanionReporterStepBeginEvent
+  | CompanionReporterStepEndEvent;
+
+export interface LiveStepState {
+  file: string;
+  line: number;
+  column?: number;
+  durationMs?: number;
+  count: number;
+}
 
 export interface DecodedCompanionOutput {
   events: CompanionReporterEvent[];
@@ -140,6 +167,8 @@ export class CompanionLiveRunTracker {
   private readonly stateByTestId = new Map<string, LogicalTestState>();
   private readonly activeAttemptState = new Map<string, LogicalTestState>();
   private readonly endedAttempts = new Set<string>();
+  private readonly activeSteps = new Map<string, LiveStepState>();
+  private readonly completedSteps = new Map<string, LiveStepState>();
   private plannedTotal: number | undefined;
   private lastStartedTitle: string | undefined;
 
@@ -165,8 +194,12 @@ export class CompanionLiveRunTracker {
         changed = true;
       } else if (event.type === 'testBegin') {
         changed = this.applyTestBegin(event) || changed;
-      } else {
+      } else if (event.type === 'testEnd') {
         changed = this.applyTestEnd(event) || changed;
+      } else if (event.type === 'stepBegin') {
+        changed = this.applyStepBegin(event) || changed;
+      } else if (event.type === 'stepEnd') {
+        changed = this.applyStepEnd(event) || changed;
       }
     }
     this.dirty ||= changed;
@@ -183,6 +216,7 @@ export class CompanionLiveRunTracker {
 
   finish(run: CompanionRunSummary, cancelled: boolean, durationMs: number): CompanionRunSummary {
     this.activeAttemptState.clear();
+    this.activeSteps.clear();
     for (const state of this.states) {
       state.cached = undefined;
       state.activeAttempts.clear();
@@ -216,6 +250,8 @@ export class CompanionLiveRunTracker {
     this.stateByTestId.clear();
     this.activeAttemptState.clear();
     this.endedAttempts.clear();
+    this.activeSteps.clear();
+    this.completedSteps.clear();
 
     for (const test of event.tests) {
       let state = this.sourceIndex.find(test);
@@ -258,6 +294,12 @@ export class CompanionLiveRunTracker {
     this.endedAttempts.add(attemptId);
     state.durationMs += Math.max(0, event.durationMs);
 
+    for (const [stepId] of this.activeSteps) {
+      if (stepId.startsWith(`${event.test.id}:`)) {
+        this.activeSteps.delete(stepId);
+      }
+    }
+
     if (event.willRetry) {
       if (event.status !== 'interrupted') {
         state.retryFailures.set(event.test.id, terminalResult(event, false));
@@ -277,6 +319,64 @@ export class CompanionLiveRunTracker {
       state.retryFailures.delete(event.test.id);
     }
     return true;
+  }
+
+  private applyStepBegin(event: CompanionReporterStepBeginEvent): boolean {
+    if (!event.location?.file || !event.location.line) {
+      return false;
+    }
+    const resolved = this.normalizeFile(event.location.file);
+    if (!resolved) {
+      return false;
+    }
+    const existing = this.activeSteps.get(event.stepId);
+    if (existing) {
+      existing.count++;
+    } else {
+      this.activeSteps.set(event.stepId, {
+        file: resolved,
+        line: event.location.line,
+        column: event.location.column,
+        count: 1,
+      });
+    }
+    return true;
+  }
+
+  private applyStepEnd(event: CompanionReporterStepEndEvent): boolean {
+    const active = this.activeSteps.get(event.stepId);
+    if (!active) {
+      return false;
+    }
+    this.activeSteps.delete(event.stepId);
+    const completedKey = `${active.file}:${active.line}`;
+    const existingCompleted = this.completedSteps.get(completedKey);
+    if (existingCompleted) {
+      existingCompleted.durationMs = (existingCompleted.durationMs ?? 0) + event.durationMs;
+      existingCompleted.count++;
+    } else {
+      this.completedSteps.set(completedKey, {
+        file: active.file,
+        line: active.line,
+        column: active.column,
+        durationMs: event.durationMs,
+        count: 1,
+      });
+    }
+    return true;
+  }
+
+  getActiveSteps(): readonly LiveStepState[] {
+    return Array.from(this.activeSteps.values());
+  }
+
+  getCompletedSteps(): readonly LiveStepState[] {
+    return Array.from(this.completedSteps.values());
+  }
+
+  clearSteps(): void {
+    this.activeSteps.clear();
+    this.completedSteps.clear();
   }
 
   private stateFor(test: CompanionReporterTest): LogicalTestState {

@@ -33,6 +33,7 @@ import { ReportSessionManager } from './reportSession';
 import { RunTarget, targetLabel } from './runTarget';
 import { Settings } from './settings';
 import { PlaywrightSidebar } from './sidebar';
+import { installBrowsers, installPlaywright } from './installer';
 import { ExplorerElement, PlaywrightTestExplorer } from './testExplorer';
 
 export interface CommandDeps {
@@ -92,6 +93,9 @@ export function registerCommands(deps: CommandDeps): void {
   register('playwrightCodeLensRunner.flakeLab', (selection?: EditorTestSelection | vscode.Uri) => flakeLabCommand(deps, selection));
   register('playwrightCodeLensRunner.flakeLabWithSize', (selection?: EditorTestSelection | vscode.Uri) => flakeLabWithSizeCommand(deps, selection));
   register('playwrightCodeLensRunner.runCompanion', (selection?: EditorTestSelection | vscode.Uri) => companionRunCommand(deps, selection));
+  register('playwrightCodeLensRunner.updateSnapshots', (arg?: unknown) => companionRunCommand(deps, arg, { updateSnapshots: true }));
+  register('playwrightCodeLensRunner.install', (arg?: vscode.WorkspaceFolder | vscode.Uri) => installPlaywright(arg));
+  register('playwrightCodeLensRunner.installBrowsers', (arg?: vscode.WorkspaceFolder | vscode.Uri) => installBrowsers(arg));
   register('playwrightCodeLensRunner.cancelCompanionRun', (arg?: unknown) => cancelCompanionRunCommand(deps, arg));
   register('playwrightCodeLensRunner.clearRuns', () => clearRunsCommand(deps));
   register('playwrightCodeLensRunner.runSingleCompanionTest', (arg?: unknown) => runSingleCompanionTestCommand(deps, arg));
@@ -300,6 +304,7 @@ async function moreCommand(deps: CommandDeps, selection: EditorTestSelection | u
     { label: '$(history) Open Last Failed Tests in Playwright UI', description: 'Companion CLI', action: 'lastFailed' as const },
     { label: '$(tag) Tag actions…', description: 'Companion CLI', action: 'tags' as const },
     { label: '$(remote) Open UI profile…', description: 'Companion CLI', action: 'profile' as const },
+    { label: '$(camera) Update Snapshots', description: 'Companion CLI · --update-snapshots', action: 'updateSnapshots' as const },
     { label: '$(archive) Open Artifact Center', description: 'Companion sidebar', action: 'artifacts' as const },
     ...(resolved.kind === 'test' && (resolved.titlePaths?.length ?? 0) > 1
       ? [{ label: `Cases (${resolved.titlePaths?.length ?? 0})…`, action: 'case' as const }]
@@ -318,6 +323,8 @@ async function moreCommand(deps: CommandDeps, selection: EditorTestSelection | u
     await interactiveCliCommand(deps, resolved, 'debug');
   } else if (picked.action === 'ui') {
     await interactiveCliCommand(deps, resolved, 'ui');
+  } else if (picked.action === 'updateSnapshots') {
+    await companionRunCommand(deps, resolved, { updateSnapshots: true });
   } else if (picked.action === 'flake') {
     await flakeLabCommand(deps, resolved);
   } else if (picked.action === 'flakeWithSize') {
@@ -638,13 +645,17 @@ function testSelectionFromTreeArg(arg: unknown): EditorTestSelection | undefined
 
 async function companionRunCommand(
   deps: CommandDeps,
-  arg: EditorTestSelection | vscode.Uri | undefined,
+  arg: EditorTestSelection | vscode.Uri | unknown,
+  options?: { updateSnapshots?: boolean },
 ): Promise<void> {
+  const fromExplorer = arg && typeof arg === 'object' && !('position' in arg)
+    ? deps.explorer.selectionFor(arg as ExplorerElement)
+    : undefined;
   let selection = isEditorSelection(arg)
     ? arg
     : isUri(arg)
       ? await fileSelectionForUri(deps, arg)
-      : await selectionAtCursor(deps);
+      : fromExplorer ?? testSelectionFromTreeArg(arg) ?? await selectionAtCursor(deps);
   if (!selection) {
     void vscode.window.showInformationMessage('Open a Playwright test file first.');
     return;
@@ -670,12 +681,22 @@ async function companionRunCommand(
     browser = resolved.browser;
   }
   const runSelection = cliSelectionForEditor(selection);
+  const settingUpdateSnapshots = vscode.workspace
+    .getConfiguration('playwrightCodeLensRunner')
+    .get<'all' | 'changed' | 'missing' | 'none'>('updateSnapshots', 'none');
+  const updateSnapshots = options?.updateSnapshots
+    ? true
+    : settingUpdateSnapshots !== 'none'
+      ? settingUpdateSnapshots
+      : undefined;
+
   const args = [
     ...buildCompanionTestArguments(runSelection, {
       configFile: target.configFile,
       cwd: target.cwd,
       projects,
       browser,
+      updateSnapshots,
     }),
     ...target.runOptions,
   ];
@@ -1471,7 +1492,7 @@ async function targetForFile(
   return best;
 }
 
-function isEditorSelection(value: EditorTestSelection | vscode.Uri | undefined): value is EditorTestSelection {
+function isEditorSelection(value: unknown): value is EditorTestSelection {
   return Boolean(
     value
     && typeof value === 'object'
@@ -1481,7 +1502,7 @@ function isEditorSelection(value: EditorTestSelection | vscode.Uri | undefined):
   );
 }
 
-function isUri(value: EditorTestSelection | vscode.Uri | undefined): value is vscode.Uri {
+function isUri(value: unknown): value is vscode.Uri {
   return Boolean(value && typeof value === 'object' && 'scheme' in value && 'fsPath' in value);
 }
 
