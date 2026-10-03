@@ -36,3 +36,8 @@ function isPlaywrightVersionAtLeast(output: string, minimum: string): boolean {
 export function supportsFailOnFlakyTests(output: string): boolean {
   return isPlaywrightVersionAtLeast(output, FAIL_ON_FLAKY_TESTS_VERSION);
 }
+
+/** Explicit snapshot modes, including `changed`, are supported from Playwright 1.50. */
+export function supportsSnapshotUpdateModes(output: string): boolean {
+  return isPlaywrightVersionAtLeast(output, '1.50.0');
+}

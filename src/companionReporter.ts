@@ -2,6 +2,7 @@ import {
   COMPANION_REPORTER_EVENT_PREFIX,
   COMPANION_REPORTER_EVENT_VERSION,
   COMPANION_REPORTER_RUN_ID_ENV,
+  COMPANION_REPORTER_STEPS_ENV,
   CompanionReporterEvent,
   CompanionReporterTest,
 } from './core/companionLive';
@@ -47,6 +48,9 @@ interface ReporterTestStep {
 /** Playwright-side reporter that emits private lifecycle events for managed sidebar runs. */
 export default class CompanionReporter {
   private readonly runId = process.env[COMPANION_REPORTER_RUN_ID_ENV];
+  private readonly collectSteps = process.env[COMPANION_REPORTER_STEPS_ENV] === '1';
+  private readonly stepIds = new WeakMap<ReporterTestStep, string>();
+  private nextStepId = 0;
 
   onBegin(_config: unknown, suite: ReporterSuite): void {
     if (!this.runId) {
@@ -95,11 +99,12 @@ export default class CompanionReporter {
     });
   }
 
-  onStepBegin(test: ReporterTestCase, _result: ReporterTestResult, step: ReporterTestStep): void {
-    if (!this.runId || !step.location?.file || !step.location?.line) {
+  onStepBegin(test: ReporterTestCase, result: ReporterTestResult, step: ReporterTestStep): void {
+    if (!this.runId || !this.collectSteps || !step.location?.file || !step.location?.line) {
       return;
     }
-    const stepId = `${test.id}:${step.titlePath ? step.titlePath().join(' > ') : step.title}:${step.location.line}`;
+    const stepId = `${test.id}:${result.retry ?? 0}:${result.workerIndex ?? -1}:${++this.nextStepId}`;
+    this.stepIds.set(step, stepId);
     this.emit({
       version: COMPANION_REPORTER_EVENT_VERSION,
       runId: this.runId,
@@ -113,10 +118,11 @@ export default class CompanionReporter {
   }
 
   onStepEnd(test: ReporterTestCase, _result: ReporterTestResult, step: ReporterTestStep): void {
-    if (!this.runId || !step.location?.file || !step.location?.line) {
+    const stepId = this.collectSteps ? this.stepIds.get(step) : undefined;
+    if (!this.runId || !stepId) {
       return;
     }
-    const stepId = `${test.id}:${step.titlePath ? step.titlePath().join(' > ') : step.title}:${step.location.line}`;
+    this.stepIds.delete(step);
     this.emit({
       version: COMPANION_REPORTER_EVENT_VERSION,
       runId: this.runId,

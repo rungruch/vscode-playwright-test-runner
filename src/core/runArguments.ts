@@ -25,7 +25,7 @@ export interface UiArgumentOptions {
   /** Named UI profile port; supplied only for explicitly selected profiles. */
   uiPort?: number;
   /** Update snapshot expectations during test execution. */
-  updateSnapshots?: 'all' | 'changed' | 'missing' | 'none' | boolean;
+  updateSnapshots?: 'config' | 'all' | 'changed' | 'missing' | 'none' | boolean;
 }
 
 export type FlakeLabSizePreset = 'quick' | 'standard' | 'deep' | 'custom';
@@ -167,9 +167,9 @@ export function buildCompanionTestArguments(selection: RunSelection, options: Ui
   if (selection.titleFilters.length > 0) {
     args.push('--grep', combineFilters(selection.titleFilters));
   }
-  if (options.updateSnapshots === true || options.updateSnapshots === 'all') {
+  if (options.updateSnapshots === true) {
     args.push('--update-snapshots');
-  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'none') {
+  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'config') {
     args.push(`--update-snapshots=${options.updateSnapshots}`);
   }
   return args;
@@ -236,9 +236,9 @@ function buildInteractiveArguments(
   if (selection.titleFilters.length > 0) {
     args.push('--grep', combineFilters(selection.titleFilters));
   }
-  if (options.updateSnapshots === true || options.updateSnapshots === 'all') {
+  if (options.updateSnapshots === true) {
     args.push('--update-snapshots');
-  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'none') {
+  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'config') {
     args.push(`--update-snapshots=${options.updateSnapshots}`);
   }
   return args;

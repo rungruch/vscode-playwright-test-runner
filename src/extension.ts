@@ -33,14 +33,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   const projects = new ProjectPicker(context, discovery);
   const bridge = new OfficialPlaywrightBridge();
   const executionDecorations = new ExecutionDecorationsManager();
-  const runner = new CompanionCliRunner(context, executionDecorations);
+  const runner = new CompanionCliRunner(context, executionDecorations,
+    (run) => discovery.currentTargets.find((target) => target.id === run.targetId));
   const artifacts = new ArtifactService();
   const sessions = new InteractiveSessionManager();
   const reportSession = new ReportSessionManager();
   const sidebar = new PlaywrightSidebar(context, runner, artifacts, sessions, reportSession);
   const explorer = new PlaywrightTestExplorer(discovery, runner, sidebar);
   const diagnostics = new PlaywrightDiagnosticsManager();
-  const terminalLinks = registerTerminalLinkProvider();
+  const terminalLinks = registerTerminalLinkProvider(reportSession);
 
   discovery.onDidDiscover((e) => {
     diagnostics.updateFromDiscovery(e.target, e.model, e.error, e.scopeFile);

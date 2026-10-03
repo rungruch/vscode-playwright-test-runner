@@ -23,7 +23,7 @@ import { legacyTitle } from './core/testIdentity';
 import { groupFailedReruns } from './core/failedReruns';
 import { createCliTerminal } from './terminal';
 import { quoteForTerminal } from './core/terminalQuote';
-import { supportsFailOnFlakyTests } from './core/version';
+import { supportsFailOnFlakyTests, supportsSnapshotUpdateModes } from './core/version';
 import { DiscoveryService } from './discoveryService';
 import { probeCliVersion } from './executor';
 import { InteractiveSessionManager } from './interactiveSessions';
@@ -683,12 +683,15 @@ async function companionRunCommand(
   const runSelection = cliSelectionForEditor(selection);
   const settingUpdateSnapshots = vscode.workspace
     .getConfiguration('playwrightCodeLensRunner')
-    .get<'all' | 'changed' | 'missing' | 'none'>('updateSnapshots', 'none');
+    .get<'config' | 'all' | 'changed' | 'missing' | 'none'>('updateSnapshots', 'config');
   const updateSnapshots = options?.updateSnapshots
     ? true
-    : settingUpdateSnapshots !== 'none'
-      ? settingUpdateSnapshots
-      : undefined;
+    : settingUpdateSnapshots;
+  if (typeof updateSnapshots === 'string' && updateSnapshots !== 'config'
+    && !supportsSnapshotUpdateModes(deps.discovery.versionFor(target.id) ?? '')) {
+    void vscode.window.showErrorMessage('Snapshot mode overrides require Playwright 1.50 or newer. Use the "config" setting with updateSnapshots in your Playwright config, or use the Update Snapshots action.');
+    return;
+  }
 
   const args = [
     ...buildCompanionTestArguments(runSelection, {

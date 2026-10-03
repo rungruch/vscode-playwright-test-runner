@@ -6,6 +6,7 @@ import { CompanionFailure, CompanionRunSummary, CompanionTestItem, CompanionTest
 export const COMPANION_REPORTER_EVENT_PREFIX = '\u001ePLAYWRIGHT_CODELENS_EVENT:';
 export const COMPANION_REPORTER_EVENT_VERSION = 1;
 export const COMPANION_REPORTER_RUN_ID_ENV = 'PLAYWRIGHT_CODELENS_RUN_ID';
+export const COMPANION_REPORTER_STEPS_ENV = 'PLAYWRIGHT_CODELENS_STEPS';
 
 export interface CompanionReporterTest {
   id: string;
@@ -188,6 +189,7 @@ export class CompanionLiveRunTracker {
 
   ingest(events: readonly CompanionReporterEvent[]): boolean {
     let changed = false;
+    let stepsChanged = false;
     for (const event of events) {
       if (event.type === 'plan') {
         this.applyPlan(event);
@@ -197,13 +199,13 @@ export class CompanionLiveRunTracker {
       } else if (event.type === 'testEnd') {
         changed = this.applyTestEnd(event) || changed;
       } else if (event.type === 'stepBegin') {
-        changed = this.applyStepBegin(event) || changed;
+        stepsChanged = this.applyStepBegin(event) || stepsChanged;
       } else if (event.type === 'stepEnd') {
-        changed = this.applyStepEnd(event) || changed;
+        stepsChanged = this.applyStepEnd(event) || stepsChanged;
       }
     }
     this.dirty ||= changed;
-    return changed;
+    return changed || stepsChanged;
   }
 
   snapshot(run: CompanionRunSummary, durationMs: number): CompanionRunSummary {
@@ -505,8 +507,19 @@ function parseReporterEvent(payload: string, runId: string): CompanionReporterEv
     if (!isRecord(value)
       || value.version !== COMPANION_REPORTER_EVENT_VERSION
       || value.runId !== runId
-      || (value.type !== 'plan' && value.type !== 'testBegin' && value.type !== 'testEnd')) {
+      || !['plan', 'testBegin', 'testEnd', 'stepBegin', 'stepEnd'].includes(String(value.type))) {
       return undefined;
+    }
+    if (value.type === 'stepBegin' || value.type === 'stepEnd') {
+      if (typeof value.testId !== 'string' || typeof value.stepId !== 'string') { return undefined; }
+      if (value.type === 'stepBegin') {
+        if (typeof value.title !== 'string' || typeof value.category !== 'string'
+          || !isRecord(value.location) || typeof value.location.file !== 'string'
+          || typeof value.location.line !== 'number' || !Number.isInteger(value.location.line)
+          || value.location.line < 1) { return undefined; }
+      } else if (typeof value.durationMs !== 'number' || !Number.isFinite(value.durationMs)
+        || value.durationMs < 0) { return undefined; }
+      return value as unknown as CompanionReporterEvent;
     }
     if (value.type === 'plan') {
       if (typeof value.total !== 'number' || !Array.isArray(value.tests) || !value.tests.every(isReporterTest)) {

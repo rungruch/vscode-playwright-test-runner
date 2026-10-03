@@ -908,14 +908,16 @@ export class DiscoveryService implements vscode.Disposable {
       return model;
     }
     if (result.exitCode !== 0 && model.files.length === 0) {
-      const message = this.sanitize(target, stderr.trim() || model.errors.join('\n') || `Playwright discovery failed (exit code ${result.exitCode}).`);
+      const message = this.sanitize(target, model.errors.join('\n') || stderr.trim() || `Playwright discovery failed (exit code ${result.exitCode}).`);
       if (scopeFile) {
         this.fileErrors.set(key, message);
       } else {
         this.errors.set(target.id, message);
       }
       this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, model.projects, message);
-      this.emitter.fire({ target, error: message, scopeFile });
+      // Diagnostics still need the reporter's error locations when no tests load.
+      model.errors = model.errors.map((error) => this.sanitize(target, error));
+      this.emitter.fire({ target, model, error: message, scopeFile });
       return undefined;
     }
     this.projectMetadata.set(target.id, model.projects);

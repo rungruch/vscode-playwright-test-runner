@@ -13,6 +13,7 @@ import {
   CompanionLiveRunTracker,
   CompanionReporterEventDecoder,
   COMPANION_REPORTER_RUN_ID_ENV,
+  COMPANION_REPORTER_STEPS_ENV,
 } from './core/companionLive';
 import { CompanionCliRunRequest, CompanionRunSummary } from './core/companionTypes';
 import { combineRunBatches } from './core/companionBatches';
@@ -42,7 +43,8 @@ export interface CompanionTestsChange {
  * Testing API: Flake Lab and failed reruns are companion CLI sessions only.
  */
 export class CompanionCliRunner implements vscode.Disposable {
-  private readonly output = new CompanionOutput();
+  private readonly output: CompanionOutput;
+  private readonly runTargets = new Map<string, RunTarget>();
   private readonly liveOutput = new Map<string, string>();
   private readonly emitter = new vscode.EventEmitter<CompanionRunSummary | undefined>();
   private readonly testsEmitter = new vscode.EventEmitter<CompanionTestsChange>();
@@ -60,7 +62,10 @@ export class CompanionCliRunner implements vscode.Disposable {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly executionDecorations?: ExecutionDecorationsManager,
+    resolveTarget: (run: CompanionRunSummary) => RunTarget | undefined = () => undefined,
   ) {
+    this.output = new CompanionOutput(vscode.window.createTerminal,
+      (run) => this.runTargets.get(run.id) ?? resolveTarget(run));
     this.reporterPath = context.asAbsolutePath(path.join('dist', 'companionReporter.cjs'));
     this.latest = context.workspaceState.get<CompanionRunSummary>(LATEST_RUN_STATE_KEY);
     const saved = context.workspaceState.get<CompanionRunSummary[]>(RUN_HISTORY_STATE_KEY);
@@ -154,13 +159,15 @@ export class CompanionCliRunner implements vscode.Disposable {
       source.cancel();
     }
     this.active.set(id, { cancel: () => source.cancel() });
+    this.runTargets.set(id, target);
     // Publish synchronously; storage is serialized separately from process startup.
     void this.persist(summary, settings.sidebarHistorySize);
     if (settings.companionShowCliOutput === 'on-run') {
       void this.showOutput(id);
     }
 
-    this.executionDecorations?.clearAll();
+    this.executionDecorations?.beginRun(id);
+    const collectSteps = this.executionDecorations?.isEnabled ?? false;
     const baseSummary = summary;
     let currentBatch = summary;
     const completedBatches: CompanionRunSummary[] = [];
@@ -188,7 +195,6 @@ export class CompanionCliRunner implements vscode.Disposable {
       summary = { ...combineRunBatches(baseSummary, completedBatches, next, queuedTests), output: collectedOutput };
       this.updateSummary(summary, settings.sidebarHistorySize);
       this.publish(summary);
-      this.executionDecorations?.updateSteps(liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
     };
     let liveTimer: NodeJS.Timeout | undefined;
     const clearLiveTimer = () => {
@@ -205,6 +211,9 @@ export class CompanionCliRunner implements vscode.Disposable {
       liveTimer = setTimeout(() => {
         clearLiveTimer();
         publishLive(liveTracker.snapshot(currentBatch, Date.now() - startedAt));
+        if (this.executionDecorations?.isEnabled) {
+          this.executionDecorations.updateSteps(id, liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
+        }
       }, LIVE_UPDATE_INTERVAL_MS);
       this.liveTimers.add(liveTimer);
     };
@@ -212,12 +221,10 @@ export class CompanionCliRunner implements vscode.Disposable {
       const decoded = decoder.push(text);
       appendVisible(decoded.output);
       if (decoded.events.length > 0) {
-        if (liveTracker.ingest(decoded.events)) {
+        const events = this.executionDecorations?.isEnabled ? decoded.events
+          : decoded.events.filter((event) => event.type !== 'stepBegin' && event.type !== 'stepEnd');
+        if (liveTracker.ingest(events)) {
           scheduleLive();
-          const hasStepEvents = decoded.events.some((e) => e.type === 'stepBegin' || e.type === 'stepEnd');
-          if (hasStepEvents) {
-            this.executionDecorations?.updateSteps(liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
-          }
         }
       }
       if (isMissingBrowserError(text)) {
@@ -265,6 +272,7 @@ export class CompanionCliRunner implements vscode.Disposable {
             // a compatible fallback for older supported releases.
             PLAYWRIGHT_JSON_OUTPUT_NAME: resultFile,
             [COMPANION_REPORTER_RUN_ID_ENV]: id,
+            [COMPANION_REPORTER_STEPS_ENV]: collectSteps ? '1' : '0',
           },
           cancellation: source.token,
           onStdout: appendStdout,
@@ -274,6 +282,9 @@ export class CompanionCliRunner implements vscode.Disposable {
         clearLiveTimer();
         appendVisible(decoder.flush());
         currentBatch = liveTracker.finish(currentBatch, outcome.cancelled, Date.now() - startedAt);
+        if (this.executionDecorations?.isEnabled) {
+          this.executionDecorations.updateSteps(id, liveTracker.getActiveSteps(), liveTracker.getCompletedSteps());
+        }
         const report = await readResult(resultFile) ?? batchOutput;
         if (!outcome.cancelled) {
           currentBatch = withParsedReport(currentBatch, parseCompanionJsonReport(report));
@@ -328,7 +339,7 @@ export class CompanionCliRunner implements vscode.Disposable {
       }
       return summary;
     } finally {
-      this.executionDecorations?.clearActive();
+      this.executionDecorations?.finishRun(id);
       clearLiveTimer();
       cancellationListener?.dispose();
       source.dispose();
@@ -367,6 +378,7 @@ export class CompanionCliRunner implements vscode.Disposable {
     }
     this.liveTimers.clear();
     this.liveOutput.clear();
+    this.runTargets.clear();
     this.testsEmitter.dispose();
     this.output.dispose();
     this.emitter.dispose();
@@ -380,6 +392,9 @@ export class CompanionCliRunner implements vscode.Disposable {
       this.active.has(run.id) || ++completed <= Math.max(1, maxHistory)
     ));
     this.latest = this.history[0];
+    for (const runId of this.runTargets.keys()) {
+      if (!this.history.some((run) => run.id === runId)) { this.runTargets.delete(runId); }
+    }
   }
 
   private publish(summary: CompanionRunSummary): void {

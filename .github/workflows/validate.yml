@@ -29,3 +29,13 @@ jobs:
         if: runner.os == 'Linux'
       - run: npm run test:extension
         if: runner.os != 'Linux'
+      - run: xvfb-run -a npm run test:ui
+        if: runner.os == 'Linux'
+      - uses: actions/upload-artifact@v4
+        if: failure() && runner.os == 'Linux'
+        with:
+          name: vscode-ui-failure
+          path: |
+            .vscode-test/ui-results
+            .vscode-test/ui-report
+          if-no-files-found: ignore

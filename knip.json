@@ -4,6 +4,7 @@
     "src/test/**/*.test.ts",
     ".vscode-test.mjs",
     "scripts/*.mjs",
+    "tests/ui/*.mjs",
     "fixtures/basic/playwright*.config.ts",
     "fixtures/basic/tests/**/*.spec.ts",
     "fixtures/multipkg/**/playwright*.config.ts",
@@ -15,11 +16,11 @@
     "src/**/*.ts",
     "*.mjs",
     "scripts/**/*.mjs",
+    "tests/ui/**/*.mjs",
     "fixtures/**/playwright*.config.ts",
     "fixtures/**/tests/**/*.spec.ts"
   ],
   "ignoreDependencies": [
-    "@playwright/test",
-    "@vscode/test-electron"
+    "@playwright/test"
   ]
 }

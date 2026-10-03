@@ -19,6 +19,7 @@ const fixtures = [
     args: ['test', 'tests/example.spec.ts', '--workers=5', '--repeat-each=2'],
     expectedTotal: 10,
     minimumConcurrency: 2,
+    snapshotModes: true,
   },
   {
     name: 'Playwright 1.38',
@@ -26,12 +27,15 @@ const fixtures = [
     args: ['test', '--workers=2', '--repeat-each=2'],
     expectedTotal: 2,
     minimumConcurrency: 1,
+    snapshotModes: false,
   },
 ];
 
 for (const fixture of fixtures) {
-  await verifyFixture(fixture);
+  await verifyFixture(fixture, false);
+  await verifyFixture(fixture, true);
   await verifyFailureColors(fixture);
+  await verifySnapshotModes(fixture);
 }
 
 console.log('Companion reporter compatibility checks passed.');
@@ -59,7 +63,7 @@ async function verifyFailureColors(fixture) {
   }
 }
 
-async function verifyFixture(fixture) {
+async function verifyFixture(fixture, collectSteps) {
   const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-codelens-reporter-test-'));
   try {
     const cliPath = path.join(fixture.directory, 'node_modules', 'playwright', 'cli.js');
@@ -74,6 +78,7 @@ async function verifyFixture(fixture) {
       env: {
         ...process.env,
         PLAYWRIGHT_CODELENS_RUN_ID: runId,
+        PLAYWRIGHT_CODELENS_STEPS: collectSteps ? '1' : '0',
         FORCE_COLOR: '1',
         NO_COLOR: undefined,
         DEBUG_COLORS: undefined,
@@ -93,10 +98,45 @@ async function verifyFixture(fixture) {
     assert.equal(plan[0].total, fixture.expectedTotal, `${fixture.name} plan total`);
     assert.equal(begins.length, fixture.expectedTotal, `${fixture.name} begin count`);
     assert.equal(ends.length, fixture.expectedTotal, `${fixture.name} end count`);
+    const stepBegins = events.filter(event => event.type === 'stepBegin');
+    const stepEnds = events.filter(event => event.type === 'stepEnd');
+    if (collectSteps) {
+      assert.ok(stepBegins.length > 0, `${fixture.name} emits located steps when enabled`);
+      assert.equal(new Set(stepBegins.map(step => step.stepId)).size, stepBegins.length, 'each step gets a unique ID');
+      assert.deepEqual(stepEnds.map(step => step.stepId).sort(), stepBegins.map(step => step.stepId).sort(), 'step ends match begins');
+    } else {
+      assert.equal(stepBegins.length + stepEnds.length, 0, `${fixture.name} disabled decorations emit no step frames`);
+    }
     assert.ok(maximumConcurrency(events) >= fixture.minimumConcurrency, `${fixture.name} concurrency events`);
     await fs.access(resultFile);
   } finally {
     await fs.rm(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+async function verifySnapshotModes(fixture) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-snapshot-modes-'));
+  try {
+    const config = path.join(directory, 'playwright.config.cjs');
+    const spec = path.join(directory, 'snapshot.spec.js');
+    const snapshotDirectory = `${spec}-snapshots`;
+    const baseline = path.join(snapshotDirectory, `value-${process.platform}.txt`);
+    await fs.mkdir(snapshotDirectory);
+    await fs.writeFile(config, `module.exports = { testDir: ${JSON.stringify(directory)}, updateSnapshots: 'all', outputDir: ${JSON.stringify(path.join(directory, 'results'))} };`);
+    await fs.writeFile(spec, `const { test, expect } = require(${JSON.stringify(path.join(fixture.directory, 'node_modules', '@playwright', 'test'))});\n`
+      + `test('snapshot mode', () => expect('actual').toMatchSnapshot('value.txt'));\n`);
+    const cli = path.join(fixture.directory, 'node_modules', 'playwright', 'cli.js');
+    for (const mode of fixture.snapshotModes ? ['none', 'all', 'config'] : ['update', 'config']) {
+      await fs.writeFile(baseline, 'previous');
+      const result = await run(process.execPath, [cli, 'test', '--config', config, '--reporter=line',
+        ...(mode === 'config' ? [] : mode === 'update' ? ['--update-snapshots'] : [`--update-snapshots=${mode}`])],
+      { cwd: fixture.directory, env: process.env });
+      assert.ok(!result.stderr.includes('unknown option'), `${fixture.name} ${mode} uses supported CLI arguments`);
+      assert.equal(result.code, mode === 'none' ? 1 : 0, `${fixture.name} ${mode}: ${result.stdout}\n${result.stderr}`);
+      assert.equal(await fs.readFile(baseline, 'utf8'), mode === 'none' ? 'previous' : 'actual', `${fixture.name} ${mode} snapshot contents`);
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
   }
 }
 

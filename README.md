@@ -77,6 +77,10 @@ Loop-generated tests remain one declaration. Run with either backend, Microsoft 
 
 The **Test Explorer** shows running, passed, failed, flaky, and skipped icons on tests, with durations and aggregate status on their files, suites, and folders. A summary above the tree shows current progress or the last result. Hover a failed test for its error, or use **Show Test Run Output** to open its colored output. A narrow rerun preserves other tests’ results while their runs remain in history. Expand **Run History & Sessions** below the test inventory for retained summaries, totals, failures, and active UI/report sessions. Concurrent runs show completed and active counts (for example, `3/10 completed · 5 running`), while each finished test receives its result immediately without changing the status of tests that are still running. Flake Lab keeps one row per source test and aggregates its repetitions into live completed/running counts and final clean, flaky, failed, or skipped outcomes. The explorer toolbar provides **Stop**, **Rerun Failed**, and **Show Companion Output**. Its menu includes Flake Lab, Clear History, and Microsoft Testing. Set `playwrightCodeLensRunner.sidebar.runsEnabled` to `false` to hide managed result decorations and history and launch Companion runs, Flake Lab, or cached failed-test reruns directly in an integrated terminal instead. The test inventory remains available. Terminal-only runs use the generated Playwright arguments without the managed reporters or summary updates; the Artifacts view remains available.
 
+Companion output links open reports, traces, and other CLI suggestions using that run's Playwright installation, working directory, and environment. Reports use the managed report session. Suggestions appear as `npm exec -- playwright` so Microsoft's terminal link provider does not intercept clicks in read-only output. Live step decorations share the 100 ms update batching, retain completed timings, and clear stale lines after edits. Disabling `playwrightCodeLensRunner.executionDecorations.enabled` before a run prevents step event collection.
+
+Use **Update Snapshots** in **More…** or the Test Explorer context menu to update snapshots for the selected scope. Normal companion Run actions default to `playwrightCodeLensRunner.updateSnapshots: "config"`, preserving your Playwright configuration. Choose `none` to prevent updates, or `all`, `changed`, or `missing` for an explicit override (Playwright 1.50+). Older versions support configured snapshot modes and the one-off Update Snapshots action, which uses your installed Playwright CLI's default update mode.
+
 Live reporter events are processed in order and published to CodeLens and the sidebar in batches of up to 100 ms. Run start and final results publish immediately. Concurrent runs keep their launch order, and clearing history retains active runs and their cancellation controls. The history-size setting limits completed runs.
 
 The companion’s **More…** menu also provides changed and last-failed Playwright UI launches, discovered-tag actions, UI profiles, and Artifact Center. **Open Changed Tests in Playwright UI** uses `--only-changed` for uncommitted changes by default or a supplied Git ref; **Open Last Failed Tests in Playwright UI** uses Playwright’s persisted last-run data. These are target-scoped: they preserve the resolved config and selected companion projects without adding the current test title filter.
@@ -262,12 +266,15 @@ npm run typecheck:ts6  # TypeScript 6 parity (temporary)
 npm run lint           # ESLint, zero warnings allowed
 npm run check:unused   # Knip
 npm run test:reporter  # Reporter compatibility against supported Playwright fixtures
+npm run test:ui        # Real VS Code UI smoke tests (after test:fixture)
 npm run benchmark:core # Warmed median timings for 250, 1,000, and 2,000 tests
 npm run benchmark:explorer # Compare live result projection against its frozen baseline
 npm test
 npm run package
 npm run vsix
 ```
+
+The UI smoke suite launches VS Code 1.125.1 with the pinned Microsoft Playwright extension and a fresh temporary workspace and user profile for each test. It covers CodeLens execution and visible results, report links in read-only output, discovery diagnostics and repair, live step decorations, and the snapshot update menu. Run `xvfb-run -a npm run test:ui` on headless Linux. CI runs this suite on Linux; failures retain screenshots, Playwright traces, and VS Code logs in `.vscode-test/ui-results`, with an HTML report in `.vscode-test/ui-report`.
 
 ### GitHub releases
 

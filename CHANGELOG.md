@@ -1,5 +1,14 @@
 # Change Log
 
+## 4.8.0 - 2026-10-03
+
+- Add real VS Code UI smoke coverage for CodeLens runs, report links, Problems diagnostics, live execution decorations, and snapshot updates, with Linux CI and failure artifacts.
+- Preserve structured discovery errors in Problems when no tests can load, and prefer the reported error over unrelated CLI warnings.
+- Render managed CLI suggestions as `npm exec -- playwright` so Microsoft's terminal link provider does not intercept clicks in read-only output.
+- Route Companion output links through the originating run's CLI, working directory, and environment, and reuse the managed HTML report session.
+- Preserve configured snapshot behavior by default and pass explicit `all`, `changed`, `missing`, and `none` overrides correctly.
+- Decode step events, batch editor updates at 100 ms, isolate concurrent runs, and prevent stale decorations from returning after edits. Disable step reporting for runs started with execution decorations turned off.
+
 ## 4.7.0 - 2026-10-03
 
 - Introduce **In-Editor Step Execution Decorations**: Live visual feedback during test execution directly inside the active editor — highlighting running steps with `— ⌛waiting…` and rendering completed step durations (`— 42ms`, `— 42ms (ran 2×)`). Automatically syncs across editor tabs and clears on document edit or test completion. Configurable via `playwrightCodeLensRunner.executionDecorations.enabled`.

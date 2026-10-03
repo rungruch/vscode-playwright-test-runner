@@ -287,6 +287,27 @@ suite('companion live reporter events', () => {
     tracker.ingest([endEvent(testCase, 'passed', 'expected')]);
     assert.strictEqual(tracker.getActiveSteps().length, 0);
   });
+
+  test('decodes fragmented step frames without publishing test snapshots for step-only changes', () => {
+    const tracker = new CompanionLiveRunTracker('/workspace');
+    const initial = tracker.apply(runSummary(1), [planEvent([reporterTest('one', 1)])], 0);
+    const decoder = new CompanionReporterEventDecoder(RUN_ID);
+    const begin: CompanionReporterStepBeginEvent = { version: 1, runId: RUN_ID, type: 'stepBegin',
+      testId: 'one', stepId: 'one:0:0:1', title: 'click', category: 'pw:api',
+      location: { file: 'one.spec.ts', line: 1 } };
+    const end: CompanionReporterStepEndEvent = { version: 1, runId: RUN_ID, type: 'stepEnd',
+      testId: 'one', stepId: begin.stepId, durationMs: 42 };
+    const frame = `${COMPANION_REPORTER_EVENT_PREFIX}${JSON.stringify(begin)}\n`;
+    assert.deepStrictEqual(decoder.push(frame.slice(0, 25)).events, []);
+    const decoded = decoder.push(frame.slice(25) + `${COMPANION_REPORTER_EVENT_PREFIX}${JSON.stringify(end)}\n`);
+    assert.deepStrictEqual(decoded.events, [begin, end]);
+    assert.strictEqual(decoded.output, '');
+    assert.ok(tracker.ingest(decoded.events));
+    assert.strictEqual(tracker.snapshot(initial, 100), initial);
+    assert.strictEqual(tracker.getCompletedSteps()[0].durationMs, 42);
+    const invalid = `${COMPANION_REPORTER_EVENT_PREFIX}${JSON.stringify({ ...begin, location: { file: 'x', line: -1 } })}\n`;
+    assert.deepStrictEqual(decoder.push(invalid), { events: [], output: invalid });
+  });
 });
 
 function reporterTest(id: string, line: number, title: string = `test ${line}`): CompanionReporterTest {

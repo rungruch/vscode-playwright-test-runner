@@ -363,12 +363,25 @@ suite('runArguments', () => {
       { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
       { cwd: '/ws', updateSnapshots: 'none' },
     );
-    assert.ok(!companionNone.some((arg) => arg.includes('update-snapshots')));
+    assert.ok(companionNone.includes('--update-snapshots=none'));
 
     const uiAll = buildUiArguments(
       { files: ['/ws/tests/example.spec.ts'], titleFilters: [] },
       { cwd: '/ws', updateSnapshots: 'all' },
     );
-    assert.ok(uiAll.includes('--update-snapshots'));
+    assert.ok(uiAll.includes('--update-snapshots=all'));
+  });
+
+  test('preserves config defaults and passes every snapshot mode explicitly', () => {
+    const selection = { files: ['/ws/tests/example.spec.ts'], titleFilters: [] };
+    for (const build of [buildCompanionTestArguments, buildUiArguments, buildDebugArguments]) {
+      for (const mode of ['all', 'changed', 'missing', 'none'] as const) {
+        const args = build(selection, { cwd: '/ws', updateSnapshots: mode });
+        assert.deepStrictEqual(args.filter(arg => arg.startsWith('--update-snapshots')), [`--update-snapshots=${mode}`]);
+      }
+      for (const mode of ['config', undefined] as const) {
+        assert.ok(!build(selection, { cwd: '/ws', updateSnapshots: mode }).some(arg => arg.startsWith('--update-snapshots')));
+      }
+    }
   });
 });

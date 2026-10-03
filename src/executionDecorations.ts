@@ -3,16 +3,25 @@ import * as vscode from 'vscode';
 import { LiveStepState } from './core/companionLive';
 import { SETTINGS_NAMESPACE } from './settings';
 
+interface RunSteps {
+  running: boolean;
+  active: readonly LiveStepState[];
+  completed: readonly LiveStepState[];
+  invalidFiles: Set<string>;
+}
+
+type DecorationWindow = Pick<typeof vscode.window,
+  'createTextEditorDecorationType' | 'visibleTextEditors' | 'onDidChangeVisibleTextEditors'>;
+
 export class ExecutionDecorationsManager implements vscode.Disposable {
   private readonly activeDecorationType: vscode.TextEditorDecorationType;
   private readonly completedDecorationType: vscode.TextEditorDecorationType;
-  private activeSteps: readonly LiveStepState[] = [];
-  private completedSteps: readonly LiveStepState[] = [];
+  private readonly runs = new Map<string, RunSteps>();
   private readonly disposables: vscode.Disposable[] = [];
   private enabled: boolean;
 
-  constructor() {
-    this.activeDecorationType = vscode.window.createTextEditorDecorationType({
+  constructor(private readonly window: DecorationWindow = vscode.window) {
+    this.activeDecorationType = this.window.createTextEditorDecorationType({
       isWholeLine: true,
       backgroundColor: new vscode.ThemeColor('editor.wordHighlightStrongBackground'),
       borderColor: new vscode.ThemeColor('editor.wordHighlightStrongBorder'),
@@ -22,7 +31,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       },
     });
 
-    this.completedDecorationType = vscode.window.createTextEditorDecorationType({
+    this.completedDecorationType = this.window.createTextEditorDecorationType({
       isWholeLine: true,
       after: {
         color: new vscode.ThemeColor('editorCodeLens.foreground'),
@@ -36,7 +45,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
     this.disposables.push(
       this.activeDecorationType,
       this.completedDecorationType,
-      vscode.window.onDidChangeVisibleTextEditors(() => this.applyDecorations()),
+      this.window.onDidChangeVisibleTextEditors(() => this.applyDecorations()),
       vscode.workspace.onDidChangeTextDocument((e) => this.handleDocumentChange(e)),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration(`${SETTINGS_NAMESPACE}.executionDecorations.enabled`)) {
@@ -44,7 +53,11 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
             .getConfiguration(SETTINGS_NAMESPACE)
             .get<boolean>('executionDecorations.enabled', true);
           if (!this.enabled) {
-            this.clearAll();
+            for (const run of this.runs.values()) {
+              run.active = [];
+              run.completed = [];
+            }
+            this.clearEditors();
           } else {
             this.applyDecorations();
           }
@@ -53,28 +66,41 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
     );
   }
 
-  updateSteps(active: readonly LiveStepState[], completed: readonly LiveStepState[]): void {
-    this.activeSteps = active;
-    this.completedSteps = completed;
-    if (this.enabled) {
-      this.applyDecorations();
-    }
+  get isEnabled(): boolean {
+    return this.enabled;
   }
 
-  clearActive(): void {
-    this.activeSteps = [];
-    if (!this.enabled) {
-      return;
+  beginRun(runId: string): void {
+    for (const [id, run] of this.runs) {
+      if (!run.running) { this.runs.delete(id); }
     }
-    for (const editor of vscode.window.visibleTextEditors) {
-      editor.setDecorations(this.activeDecorationType, []);
-    }
+    this.runs.set(runId, { running: true, active: [], completed: [], invalidFiles: new Set() });
+    this.applyDecorations();
+  }
+
+  updateSteps(runId: string, active: readonly LiveStepState[], completed: readonly LiveStepState[]): void {
+    const run = this.runs.get(runId);
+    if (!this.enabled || !run) { return; }
+    run.active = active;
+    run.completed = completed;
+    this.applyDecorations();
+  }
+
+  finishRun(runId: string): void {
+    const run = this.runs.get(runId);
+    if (!run) { return; }
+    run.running = false;
+    run.active = [];
+    this.applyDecorations();
   }
 
   clearAll(): void {
-    this.activeSteps = [];
-    this.completedSteps = [];
-    for (const editor of vscode.window.visibleTextEditors) {
+    this.runs.clear();
+    this.clearEditors();
+  }
+
+  private clearEditors(): void {
+    for (const editor of this.window.visibleTextEditors) {
       editor.setDecorations(this.activeDecorationType, []);
       editor.setDecorations(this.completedDecorationType, []);
     }
@@ -85,12 +111,27 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       return;
     }
 
-    for (const editor of vscode.window.visibleTextEditors) {
+    const activeSteps = new Map<string, LiveStepState>();
+    const completedSteps = new Map<string, LiveStepState>();
+    for (const run of this.runs.values()) {
+      for (const [steps, destination] of [[run.active, activeSteps], [run.completed, completedSteps]] as const) {
+        for (const step of steps) {
+          const file = path.normalize(step.file);
+          if (run.invalidFiles.has(file)) { continue; }
+          const key = `${file}:${step.line}`;
+          const existing = destination.get(key);
+          destination.set(key, existing ? { ...existing, count: existing.count + step.count,
+            durationMs: (existing.durationMs ?? 0) + (step.durationMs ?? 0) } : step);
+        }
+      }
+    }
+
+    for (const editor of this.window.visibleTextEditors) {
       const editorFsPath = path.normalize(editor.document.uri.fsPath);
 
       const activeDecorations: vscode.DecorationOptions[] = [];
-      for (const step of this.activeSteps) {
-        if (path.normalize(step.file) === editorFsPath && step.line > 0) {
+      for (const step of activeSteps.values()) {
+        if (path.normalize(step.file) === editorFsPath && step.line > 0 && step.line <= editor.document.lineCount) {
           const lineIndex = step.line - 1;
           const range = new vscode.Range(lineIndex, 0, lineIndex, 0);
           activeDecorations.push({ range });
@@ -98,8 +139,8 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       }
 
       const completedDecorations: vscode.DecorationOptions[] = [];
-      for (const step of this.completedSteps) {
-        if (path.normalize(step.file) === editorFsPath && step.line > 0) {
+      for (const step of completedSteps.values()) {
+        if (path.normalize(step.file) === editorFsPath && step.line > 0 && step.line <= editor.document.lineCount) {
           const lineIndex = step.line - 1;
           const range = new vscode.Range(lineIndex, 0, lineIndex, 0);
           const duration = step.durationMs !== undefined ? `${step.durationMs}ms` : '';
@@ -125,12 +166,8 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       return;
     }
     const fsPath = path.normalize(event.document.uri.fsPath);
-    for (const editor of vscode.window.visibleTextEditors) {
-      if (path.normalize(editor.document.uri.fsPath) === fsPath) {
-        editor.setDecorations(this.activeDecorationType, []);
-        editor.setDecorations(this.completedDecorationType, []);
-      }
-    }
+    for (const run of this.runs.values()) { run.invalidFiles.add(fsPath); }
+    this.applyDecorations();
   }
 
   dispose(): void {
