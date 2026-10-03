@@ -1,5 +1,12 @@
 # Change Log
 
+## 4.6.0 - 2026-10-03
+
+- Introduce an interactive **Terminal Link Provider** detecting Playwright CLI suggestions (`show-report`, `show-trace`, `install`, `test`) across npm, pnpm, yarn, and bun terminal outputs, allowing developers to execute them with a single click.
+- Add real-time **Problems Panel Diagnostics** for Playwright test and configuration discovery errors. Syntax errors, missing imports, and configuration failures are pinpointed with accurate file, line, and column squigglies in the editor and listed in the VS Code Problems panel, clearing automatically upon file edit or successful discovery.
+- Expand Playwright package detection to support **Component Testing** packages (`@playwright/experimental-ct-react`, `@playwright/experimental-ct-react17`, `@playwright/experimental-ct-vue`, `@playwright/experimental-ct-vue2`, `@playwright/experimental-ct-solid`, `@playwright/experimental-ct-svelte`).
+- Add native **Yarn PnP** (`.pnp.cjs` / `.pnp.loader.mjs`) environment support by detecting ancestor PnP manifests and configuring required Node options automatically.
+
 ## 4.5.0 - 2026-10-03
 
 - Introduce the **Playwright Test Explorer** tree view in the Playwright Activity Bar container, organizing tests across all configs, workspace-relative folders, test files, and nested suites without needing to open source documents.

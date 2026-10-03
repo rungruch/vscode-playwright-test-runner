@@ -133,29 +133,26 @@ function appendTest(
 function collapseSelections(selections: EditorTestSelection[]): EditorTestSelection[] {
   const byLocation = new Map<string, { selection: EditorTestSelection; paths?: Map<string, string[]> }>();
   for (const selection of selections) {
-    const key = [
-      selection.kind,
-      path.normalize(selection.file),
-      selection.position.line,
-      selection.position.character,
-    ].join('\0');
+    const key = `${selection.kind}\0${selection.file}\0${selection.position.line}\0${selection.position.character}`;
     const existing = byLocation.get(key);
     if (!existing) {
       byLocation.set(key, { selection });
       continue;
     }
     existing.paths ??= new Map((existing.selection.titlePath ? [existing.selection.titlePath] : [])
-      .map((titles) => [JSON.stringify(titles), titles]));
+      .map((titles) => [titles.join('\x1f'), titles]));
     for (const titles of selection.titlePaths ?? (selection.titlePath ? [selection.titlePath] : [])) {
-      existing.paths.set(JSON.stringify(titles), titles);
+      existing.paths.set(titles.join('\x1f'), titles);
     }
   }
-  return [...byLocation.values()].map(({ selection, paths }) => {
+  const result: EditorTestSelection[] = [];
+  for (const { selection, paths } of byLocation.values()) {
     if (paths) {
       selection.titlePaths = [...paths.values()];
     }
-    return selection;
-  });
+    result.push(selection);
+  }
+  return result;
 }
 
 function toPosition(line: number, column: number): { line: number; character: number } {

@@ -3,6 +3,7 @@ import { JsonReport, JsonSpec, JsonSuite } from './jsonReport';
 import {
   DiscoveredConfig,
   DiscoveredFile,
+  DiscoveredLocation,
   DiscoveredSuite,
   DiscoveredTest,
   isSkippedStatus,
@@ -27,6 +28,7 @@ export function parseDiscoveryOutput(
     projects: [],
     files: [],
     errors: [],
+    structuredErrors: [],
   };
   if (!report) {
     config.errors.push('Playwright did not produce a JSON report.');
@@ -63,6 +65,13 @@ export function parseDiscoveryOutput(
   for (const error of report.errors ?? []) {
     if (error?.message) {
       config.errors.push(error.message);
+      const location = error.location
+        ? normalizeLocation(error.location, config)
+        : parseErrorLocation(error.message, config);
+      config.structuredErrors?.push({
+        message: error.message,
+        location,
+      });
     }
   }
   return config;
@@ -234,3 +243,65 @@ export function extractJson(stdout: string): JsonReport | undefined {
   }
   return undefined;
 }
+
+function normalizeLocation(
+  loc: { file: string; line: number; column: number },
+  config: DiscoveredConfig,
+): DiscoveredLocation | undefined {
+  const file = normalizeFile(loc.file, config);
+  if (!file) {
+    return undefined;
+  }
+  return {
+    file,
+    line: Math.max(1, loc.line || 1),
+    column: Math.max(1, loc.column || 1),
+  };
+}
+
+export function parseErrorLocation(
+  message: string,
+  config: { rootDir: string },
+): DiscoveredLocation | undefined {
+  // SyntaxError: tests/test.spec.ts: Unexpected reserved word 'await'. (5:8)
+  const parenMatch = message.match(/\b(?:SyntaxError|Error):\s*([^\s:()]+?):\s*.*?\s*\((\d+):(\d+)\)/);
+  if (parenMatch) {
+    const rawFile = parenMatch[1];
+    const file = path.isAbsolute(rawFile) ? path.normalize(rawFile) : path.normalize(path.resolve(config.rootDir, rawFile));
+    return {
+      file,
+      line: parseInt(parenMatch[2], 10),
+      column: parseInt(parenMatch[3], 10),
+    };
+  }
+  // Error: /path/to/test.spec.ts:5:8
+  const colonMatch = message.match(/\b(?:SyntaxError|Error):\s*([^\s:()]+):(\d+):(\d+)/);
+  if (colonMatch) {
+    const rawFile = colonMatch[1];
+    const file = path.isAbsolute(rawFile) ? path.normalize(rawFile) : path.normalize(path.resolve(config.rootDir, rawFile));
+    return {
+      file,
+      line: parseInt(colonMatch[2], 10),
+      column: parseInt(colonMatch[3], 10),
+    };
+  }
+  return undefined;
+}
+
+const ANSI_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
+
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_REGEX, '');
+}
+
+export function stripBabelFrame(text: string): string {
+  const result: string[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim().match(/>?\s*\d*\s*\|/)) {
+      result.push(line);
+    }
+  }
+  return result.join('\n').trim();
+}
+
+

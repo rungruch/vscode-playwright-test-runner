@@ -20,8 +20,15 @@ interface JsonProject {
   testDir?: string;
 }
 
+interface JsonReportErrorLocation {
+  file: string;
+  line: number;
+  column: number;
+}
+
 interface JsonReportError {
   message?: string;
+  location?: JsonReportErrorLocation;
 }
 
 export interface JsonSuite {

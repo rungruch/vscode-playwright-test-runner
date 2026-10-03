@@ -8,7 +8,9 @@ import { InteractiveSessionManager } from './interactiveSessions';
 import { OfficialPlaywrightBridge } from './officialPlaywrightBridge';
 import { ProjectPicker } from './projectPicker';
 import { ReportSessionManager } from './reportSession';
+import { PlaywrightDiagnosticsManager } from './diagnostics';
 import { PlaywrightSidebar } from './sidebar';
+import { registerTerminalLinkProvider } from './terminalLinkProvider';
 import { PlaywrightTestExplorer } from './testExplorer';
 
 export interface ExtensionApi {
@@ -18,6 +20,7 @@ export interface ExtensionApi {
   runner: CompanionCliRunner;
   artifacts: ArtifactService;
   explorer: PlaywrightTestExplorer;
+  diagnostics: PlaywrightDiagnosticsManager;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<ExtensionApi | undefined> {
@@ -34,15 +37,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   const reportSession = new ReportSessionManager();
   const sidebar = new PlaywrightSidebar(context, runner, artifacts, sessions, reportSession);
   const explorer = new PlaywrightTestExplorer(discovery, runner, sidebar);
+  const diagnostics = new PlaywrightDiagnosticsManager();
+  const terminalLinks = registerTerminalLinkProvider();
 
-  context.subscriptions.push(explorer, discovery, runner, artifacts, sessions, reportSession);
+  discovery.onDidDiscover((e) => {
+    diagnostics.updateFromDiscovery(e.target, e.model, e.error, e.scopeFile);
+  });
+
+  context.subscriptions.push(explorer, discovery, runner, artifacts, sessions, reportSession, diagnostics, terminalLinks);
   registerCommands({ context, discovery, bridge, projects, runner, artifacts, sessions, reportSession, sidebar, explorer });
   registerCodeLensSupport(context, discovery, runner);
 
   void explorer.initialize();
   await bridge.activate();
 
-  return { discovery, projects, bridge, runner, artifacts, explorer };
+  return { discovery, projects, bridge, runner, artifacts, explorer, diagnostics };
 }
 
 export function deactivate(): void {

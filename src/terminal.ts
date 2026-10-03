@@ -10,6 +10,6 @@ export function createCliTerminal(target: RunTarget, name: string, args: string[
     cwd: target.cwd,
     shellPath: process.execPath,
     shellArgs: [launcherPath, target.cli.executable, ...target.cli.argsPrefix, ...args],
-    env: { ...environmentForCli(target.cli, target.env), ELECTRON_RUN_AS_NODE: '1' },
+    env: { ...environmentForCli(target.cli, target.env, { cwd: target.cwd, workspaceFolder: target.workspaceFolder.uri.fsPath }), ELECTRON_RUN_AS_NODE: '1' },
   });
 }

@@ -122,13 +122,26 @@ export function withParsedReport(
     return run;
   }
 
+  const fileCache = new Map<string, string | undefined>();
+  const resolveReportFile = (file: string | undefined): string | undefined => {
+    if (!file) {
+      return undefined;
+    }
+    let resolved = fileCache.get(file);
+    if (resolved === undefined) {
+      resolved = absoluteReportFile(file, parsed.rootDir ?? run.cwd);
+      fileCache.set(file, resolved);
+    }
+    return resolved;
+  };
+
   const parsedTests = parsed.tests.map((test) => ({
     ...test,
-    file: absoluteReportFile(test.file, parsed.rootDir ?? run.cwd),
+    file: resolveReportFile(test.file),
   }));
   const parsedFailures = parsed.failures.map((failure) => ({
     ...failure,
-    file: absoluteReportFile(failure.file, parsed.rootDir ?? run.cwd),
+    file: resolveReportFile(failure.file),
   }));
 
   // Aggregate multiple projects/repetitions of the same source test.

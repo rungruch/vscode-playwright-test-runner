@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as path from 'path';
-import { extractJson, parseDiscoveryOutput } from '../../core/discoveryParser';
+import { extractJson, parseDiscoveryOutput, parseErrorLocation } from '../../core/discoveryParser';
 
 const BASE = { id: '/ws/playwright.config.ts', cwd: '/ws', configFile: '/ws/playwright.config.ts' };
 
@@ -272,5 +272,47 @@ suite('discoveryParser', () => {
   test('surfaces report errors', () => {
     const model = parseDiscoveryOutput(report({ errors: [{ message: 'Config file has an error' }] }), BASE);
     assert.deepStrictEqual(model.errors, ['Config file has an error']);
+  });
+
+  test('parses structured errors with explicit location', () => {
+    const model = parseDiscoveryOutput(report({
+      errors: [
+        {
+          message: 'SyntaxError: Unexpected token',
+          location: { file: 'tests/broken.spec.ts', line: 12, column: 5 },
+        },
+      ],
+    }), BASE);
+    assert.strictEqual(model.structuredErrors?.length, 1);
+    assert.deepStrictEqual(model.structuredErrors?.[0], {
+      message: 'SyntaxError: Unexpected token',
+      location: {
+        file: path.normalize('/ws/tests/broken.spec.ts'),
+        line: 12,
+        column: 5,
+      },
+    });
+  });
+
+  test('parseErrorLocation extracts coordinates from syntax error messages', () => {
+    const loc1 = parseErrorLocation(
+      "SyntaxError: tests/test.spec.ts: Unexpected reserved word 'await'. (5:8)",
+      { rootDir: '/ws' },
+    );
+    assert.deepStrictEqual(loc1, {
+      file: path.normalize('/ws/tests/test.spec.ts'),
+      line: 5,
+      column: 8,
+    });
+
+    const loc2 = parseErrorLocation(
+      'Error: /ws/tests/example.spec.ts:15:3',
+      { rootDir: '/ws' },
+    );
+    assert.deepStrictEqual(loc2, {
+      file: path.normalize('/ws/tests/example.spec.ts'),
+      line: 15,
+      column: 3,
+    });
   });
 });

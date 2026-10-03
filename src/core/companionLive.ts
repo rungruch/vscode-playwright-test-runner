@@ -132,6 +132,8 @@ interface LogicalTestState {
 /** Reduces exact Playwright reporter lifecycle events into the persisted sidebar model. */
 export class CompanionLiveRunTracker {
   private readonly initialIndex: SourceTestIndex<CompanionTestItem>;
+  private readonly hasInitialTests: boolean;
+  private readonly fileCache = new Map<string, string | undefined>();
   private sourceIndex: SourceTestIndex<LogicalTestState>;
   private dirty = false;
   private states: LogicalTestState[] = [];
@@ -142,6 +144,7 @@ export class CompanionLiveRunTracker {
   private lastStartedTitle: string | undefined;
 
   constructor(private readonly cwd: string, initialTests: readonly CompanionTestItem[] = []) {
+    this.hasInitialTests = initialTests.length > 0;
     this.initialIndex = new SourceTestIndex((test) => test, cwd);
     initialTests.forEach((test) => this.initialIndex.add(test));
     this.states = initialTests.map((test) => createLogicalState(test));
@@ -217,8 +220,8 @@ export class CompanionLiveRunTracker {
     for (const test of event.tests) {
       let state = this.sourceIndex.find(test);
       if (!state) {
-        const initial = this.initialIndex.find(test);
-        state = createLogicalState({ ...initial, ...testItemFromReporter(test, this.cwd), id: initial?.id ?? test.id });
+        const initial = this.hasInitialTests ? this.initialIndex.find(test) : undefined;
+        state = createLogicalState({ ...initial, ...this.testItemFromReporter(test), id: initial?.id ?? test.id });
         this.states.push(state);
         this.sourceIndex.add(state);
       }
@@ -288,7 +291,7 @@ export class CompanionLiveRunTracker {
       return existing;
     }
 
-    const created = createLogicalState(testItemFromReporter(test, this.cwd));
+    const created = createLogicalState(this.testItemFromReporter(test));
     created.plannedIds.add(test.id);
     if (test.project) {
       created.projects.add(test.project);
@@ -299,17 +302,71 @@ export class CompanionLiveRunTracker {
     return created;
   }
 
+  private normalizeFile(file: string | undefined): string | undefined {
+    if (!file) {
+      return undefined;
+    }
+    let resolved = this.fileCache.get(file);
+    if (resolved === undefined) {
+      resolved = path.normalize(path.isAbsolute(file) ? file : path.resolve(this.cwd, file));
+      this.fileCache.set(file, resolved);
+    }
+    return resolved;
+  }
+
+  private testItemFromReporter(test: CompanionReporterTest): CompanionTestItem {
+    return {
+      id: test.id,
+      title: test.title,
+      file: this.normalizeFile(test.file),
+      line: test.line,
+      column: test.column,
+      titlePath: test.titlePath,
+      project: test.project,
+      status: 'pending',
+    };
+  }
+
   private materialize(run: CompanionRunSummary, durationMs: number): CompanionRunSummary {
-    const tests = this.states.map((state) => materializeTest(state));
-    const total = this.plannedTotal ?? Math.max(run.total, tests.reduce((sum, test) => sum + (test.totalRuns ?? 1), 0));
-    const completedTests = tests.reduce((sum, test) => sum + (test.completedRuns ?? 0), 0);
-    const activeTests = tests.reduce((sum, test) => sum + (test.activeRuns ?? 0), 0);
-    const passed = tests.reduce((sum, test) => sum + (test.passedRuns ?? 0), 0);
-    const failed = tests.reduce((sum, test) => sum + (test.failedRuns ?? 0), 0);
-    const skipped = tests.reduce((sum, test) => sum + (test.skippedRuns ?? 0), 0);
-    const flaky = tests.filter((test) => isFlakyAggregate(test)).length;
+    const len = this.states.length;
+    const tests = new Array<CompanionTestItem>(len);
+    let totalRunsSum = 0;
+    let completedTests = 0;
+    let activeTests = 0;
+    let passed = 0;
+    let failed = 0;
+    let skipped = 0;
+    let flaky = 0;
+    let firstActiveTitle: string | undefined;
+    let lastStartedActiveTitle: string | undefined;
+
+    for (let i = 0; i < len; i++) {
+      const state = this.states[i];
+      const test = materializeTest(state);
+      tests[i] = test;
+      totalRunsSum += (test.totalRuns ?? 1);
+      completedTests += (test.completedRuns ?? 0);
+      const activeRuns = test.activeRuns ?? 0;
+      activeTests += activeRuns;
+      passed += (test.passedRuns ?? 0);
+      failed += (test.failedRuns ?? 0);
+      skipped += (test.skippedRuns ?? 0);
+      if (isFlakyAggregate(test)) {
+        flaky++;
+      }
+      if (activeRuns > 0) {
+        if (!firstActiveTitle) {
+          firstActiveTitle = test.title;
+        }
+        if (test.title === this.lastStartedTitle && !lastStartedActiveTitle) {
+          lastStartedActiveTitle = test.title;
+        }
+      }
+    }
+    const total = this.plannedTotal ?? Math.max(run.total, totalRunsSum);
     const failures: CompanionFailure[] = [];
-    for (const state of this.states) {
+    for (let i = 0; i < len; i++) {
+      const state = this.states[i];
       for (const result of state.failureResults.values()) {
         if (result.kind === 'failed') {
           failures.push({
@@ -323,10 +380,7 @@ export class CompanionLiveRunTracker {
         }
       }
     }
-    const activeTitle = activeTests > 0
-      ? tests.find((test) => test.title === this.lastStartedTitle && (test.activeRuns ?? 0) > 0)?.title
-        ?? tests.find((test) => (test.activeRuns ?? 0) > 0)?.title
-      : undefined;
+    const activeTitle = activeTests > 0 ? (lastStartedActiveTitle ?? firstActiveTitle) : undefined;
 
     return {
       ...run,
@@ -412,26 +466,6 @@ function createLogicalState(item: CompanionTestItem): LogicalTestState {
   };
 }
 
-function testItemFromReporter(test: CompanionReporterTest, cwd: string): CompanionTestItem {
-  return {
-    id: test.id,
-    title: test.title,
-    file: normalizedReporterFile(test.file, cwd),
-    line: test.line,
-    column: test.column,
-    titlePath: test.titlePath,
-    project: test.project,
-    status: 'pending',
-  };
-}
-
-function normalizedReporterFile(file: string | undefined, cwd: string): string | undefined {
-  if (!file) {
-    return undefined;
-  }
-  return path.normalize(path.isAbsolute(file) ? file : path.resolve(cwd, file));
-}
-
 function liveAttemptId(testId: string, retry: number, workerIndex: number): string {
   return `${testId}\u0000${retry}\u0000${workerIndex}`;
 }
@@ -469,7 +503,7 @@ function materializeTest(state: LogicalTestState): CompanionTestItem {
   state.cached = {
     ...state.item,
     project: state.projects.size === 1
-      ? [...state.projects][0]
+      ? state.projects.values().next().value
       : state.projects.size > 1
         ? undefined
         : state.item.project,

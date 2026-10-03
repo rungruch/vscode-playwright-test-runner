@@ -38,7 +38,7 @@ export interface SpawnOptions {
  */
 export function spawnCommand(cli: CliCommand, args: string[], options: SpawnOptions): RunningCommand {
   const isWindows = process.platform === 'win32';
-  const env = environmentForCli(cli, { ...process.env, ...options.env });
+  const env = environmentForCli(cli, { ...process.env, ...options.env }, { cwd: options.cwd });
   const child: ChildProcess = crossSpawn(cli.executable, [...cli.argsPrefix, ...args], {
     cwd: options.cwd,
     env,

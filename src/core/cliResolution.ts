@@ -1,4 +1,5 @@
-import { PackageManager, detectPackageManager, findLocalPlaywrightCli } from './packageManager';
+import { pathToFileURL } from 'url';
+import { PackageManager, detectPackageManager, findLocalPlaywrightCli, findPnpFiles } from './packageManager';
 
 /**
  * A fully structured command: executable plus argv prefix. The runner always
@@ -26,18 +27,40 @@ export interface CliResolutionOptions {
   nodeExecutable?: string;
 }
 
+export interface EnvironmentForCliOptions {
+  cwd?: string;
+  workspaceFolder?: string;
+}
+
 /**
- * Adds the runtime environment required by locally installed CLI entry points.
+ * Adds the runtime environment required by locally installed CLI entry points
+ * and Yarn PnP (.pnp.cjs / .pnp.loader.mjs) configurations.
  * In a VS Code extension host, process.execPath is Electron's helper binary;
  * ELECTRON_RUN_AS_NODE makes that same binary behave as the Node runtime.
  */
 export function environmentForCli(
   cli: CliCommand,
   environment: NodeJS.ProcessEnv,
+  options?: EnvironmentForCliOptions,
 ): NodeJS.ProcessEnv {
   const result = { ...environment };
   if (cli.executable === process.execPath) {
     result.ELECTRON_RUN_AS_NODE = '1';
+  }
+  if (options?.cwd) {
+    const pnp = findPnpFiles(options.cwd, options.workspaceFolder);
+    if (pnp) {
+      let nodeOptions = result.NODE_OPTIONS ?? '';
+      if (pnp.pnpCjs && !nodeOptions.includes(pnp.pnpCjs)) {
+        nodeOptions = nodeOptions ? `${nodeOptions} --require "${pnp.pnpCjs}"` : `--require "${pnp.pnpCjs}"`;
+      }
+      if (pnp.pnpLoader && !nodeOptions.includes(pnp.pnpLoader)) {
+        nodeOptions = nodeOptions ? `${nodeOptions} --experimental-loader "${pathToFileURL(pnp.pnpLoader).href}"` : `--experimental-loader "${pathToFileURL(pnp.pnpLoader).href}"`;
+      }
+      if (nodeOptions) {
+        result.NODE_OPTIONS = nodeOptions;
+      }
+    }
   }
   return result;
 }

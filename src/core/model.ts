@@ -4,10 +4,15 @@
  * discoveries so CodeLens selections remain predictable across refreshes.
  */
 
-interface DiscoveredLocation {
+export interface DiscoveredLocation {
   file: string;
   line: number;
   column: number;
+}
+
+export interface DiscoveredError {
+  message: string;
+  location?: DiscoveredLocation;
 }
 
 export interface DiscoveredTest {
@@ -58,6 +63,8 @@ export interface DiscoveredConfig {
   files: DiscoveredFile[];
   /** Errors reported by the JSON reporter during discovery. */
   errors: string[];
+  /** Errors with parsed/reported file and line locations. */
+  structuredErrors?: DiscoveredError[];
 }
 
 export function isSkippedStatus(status: string | undefined): boolean {

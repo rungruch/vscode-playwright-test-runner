@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { detectPackageManager, findLocalPlaywrightCli, findPackageRoot, hasPlaywrightTest } from '../../core/packageManager';
+import { detectPackageManager, findLocalPlaywrightCli, findPackageRoot, findPnpFiles, hasPlaywrightTest } from '../../core/packageManager';
 import { environmentForCli, packageManagerCommand, resolveCli } from '../../core/cliResolution';
 
 function makeTempDir(): string {
@@ -92,6 +92,30 @@ suite('packageManager', () => {
     assert.ok(hasPlaywrightTest(sub));
   });
 
+  test('recognizes component testing packages in dependencies and local install', () => {
+    const sub = path.join(root, 'packages', 'app');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { '@playwright/experimental-ct-react': '^1.38.0' } }));
+    assert.ok(hasPlaywrightTest(sub));
+
+    const ctDir = path.join(root, 'node_modules', '@playwright', 'experimental-ct-vue');
+    fs.mkdirSync(ctDir, { recursive: true });
+    fs.writeFileSync(path.join(ctDir, 'cli.js'), '');
+    const found = findLocalPlaywrightCli(root);
+    assert.strictEqual(found, path.join(ctDir, 'cli.js'));
+  });
+
+  test('findPnpFiles discovers .pnp.cjs and .pnp.loader.mjs in ancestor hierarchy', () => {
+    const sub = path.join(root, 'packages', 'app');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(root, '.pnp.cjs'), '');
+    fs.writeFileSync(path.join(root, '.pnp.loader.mjs'), '');
+    const found = findPnpFiles(sub);
+    assert.ok(found);
+    assert.strictEqual(found?.pnpCjs, path.join(root, '.pnp.cjs'));
+    assert.strictEqual(found?.pnpLoader, path.join(root, '.pnp.loader.mjs'));
+  });
+
   test('does not identify unrelated or malformed packages as Test projects', () => {
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { jest: '*' } }));
     assert.ok(!hasPlaywrightTest(root));
@@ -168,5 +192,20 @@ suite('cliResolution', () => {
       environmentForCli(packageManagerCommand('npm'), { CUSTOM: 'value' }),
       { CUSTOM: 'value' },
     );
+  });
+
+  test('injects PnP loader and require into NODE_OPTIONS when PnP files exist', () => {
+    const root = makeTempDir();
+    try {
+      const pnpCjs = path.join(root, '.pnp.cjs');
+      const pnpLoader = path.join(root, '.pnp.loader.mjs');
+      fs.writeFileSync(pnpCjs, '');
+      fs.writeFileSync(pnpLoader, '');
+      const env = environmentForCli(packageManagerCommand('yarn'), {}, { cwd: root });
+      assert.ok(env.NODE_OPTIONS?.includes(`--require "${pnpCjs}"`));
+      assert.ok(env.NODE_OPTIONS?.includes('--experimental-loader'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

@@ -59,6 +59,50 @@ export function findPackageRoot(startDir: string, stopDir?: string): string | un
   }
 }
 
+const PLAYWRIGHT_PACKAGE_NAMES = [
+  '@playwright/test',
+  'playwright',
+  '@playwright/experimental-ct-react',
+  '@playwright/experimental-ct-react17',
+  '@playwright/experimental-ct-vue',
+  '@playwright/experimental-ct-vue2',
+  '@playwright/experimental-ct-solid',
+  '@playwright/experimental-ct-svelte',
+] as const;
+
+export interface PnpFiles {
+  pnpCjs?: string;
+  pnpLoader?: string;
+}
+
+/**
+ * Searches upward from `startDir` to (and including) `stopDir` for `.pnp.cjs` or `.pnp.loader.mjs`.
+ */
+export function findPnpFiles(startDir: string, stopDir?: string): PnpFiles | undefined {
+  let current = path.resolve(startDir);
+  const stop = stopDir ? path.resolve(stopDir) : undefined;
+  for (;;) {
+    const pnpCjs = path.join(current, '.pnp.cjs');
+    const pnpLoader = path.join(current, '.pnp.loader.mjs');
+    const hasCjs = fs.existsSync(pnpCjs);
+    const hasLoader = fs.existsSync(pnpLoader);
+    if (hasCjs || hasLoader) {
+      return {
+        pnpCjs: hasCjs ? pnpCjs : undefined,
+        pnpLoader: hasLoader ? pnpLoader : undefined,
+      };
+    }
+    if (current === stop) {
+      return undefined;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    current = parent;
+  }
+}
+
 /**
  * Locates a locally installed Playwright CLI entry point relative to a
  * directory, preferring the package root's node_modules.
@@ -70,6 +114,7 @@ export function findLocalPlaywrightCli(startDir: string, stopDir?: string): stri
     const candidates = [
       path.join(current, 'node_modules', '@playwright', 'test', 'cli.js'),
       path.join(current, 'node_modules', 'playwright', 'cli.js'),
+      ...PLAYWRIGHT_PACKAGE_NAMES.slice(2).map((pkg) => path.join(current, 'node_modules', ...pkg.split('/'), 'cli.js')),
       path.join(current, 'node_modules', 'playwright-core', 'cli.js'),
     ];
     for (const candidate of candidates) {
@@ -92,8 +137,8 @@ export function findLocalPlaywrightCli(startDir: string, stopDir?: string): stri
 export function hasPlaywrightTest(startDir: string): boolean {
   let current = path.resolve(startDir);
   for (;;) {
-    for (const name of ['@playwright/test', 'playwright']) {
-      if (fs.existsSync(path.join(current, 'node_modules', name, 'cli.js'))) {
+    for (const name of PLAYWRIGHT_PACKAGE_NAMES) {
+      if (fs.existsSync(path.join(current, 'node_modules', ...name.split('/'), 'cli.js'))) {
         return true;
       }
     }
@@ -104,7 +149,7 @@ export function hasPlaywrightTest(startDir: string): boolean {
         optionalDependencies?: Record<string, unknown>;
       };
       if ([manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies]
-        .some((dependencies) => dependencies && ['@playwright/test', 'playwright']
+        .some((dependencies) => dependencies && PLAYWRIGHT_PACKAGE_NAMES
           .some((name) => typeof dependencies[name] === 'string'))) {
         return true;
       }
