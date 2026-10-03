@@ -5,7 +5,6 @@ import { registerCommands } from './commands';
 import { CompanionCliRunner } from './companionRunner';
 import { DiscoveryService } from './discoveryService';
 import { InteractiveSessionManager } from './interactiveSessions';
-import { OfficialPlaywrightBridge } from './officialPlaywrightBridge';
 import { ProjectPicker } from './projectPicker';
 import { ReportSessionManager } from './reportSession';
 import { PlaywrightDiagnosticsManager } from './diagnostics';
@@ -17,7 +16,6 @@ import { PlaywrightTestExplorer } from './testExplorer';
 export interface ExtensionApi {
   discovery: DiscoveryService;
   projects: ProjectPicker;
-  bridge: OfficialPlaywrightBridge;
   runner: CompanionCliRunner;
   artifacts: ArtifactService;
   explorer: PlaywrightTestExplorer;
@@ -31,7 +29,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
 
   const discovery = new DiscoveryService(context);
   const projects = new ProjectPicker(context, discovery);
-  const bridge = new OfficialPlaywrightBridge();
   const executionDecorations = new ExecutionDecorationsManager();
   const runner = new CompanionCliRunner(context, executionDecorations,
     (run) => discovery.currentTargets.find((target) => target.id === run.targetId));
@@ -48,13 +45,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   });
 
   context.subscriptions.push(explorer, discovery, runner, executionDecorations, artifacts, sessions, reportSession, diagnostics, terminalLinks);
-  registerCommands({ context, discovery, bridge, projects, runner, artifacts, sessions, reportSession, sidebar, explorer });
+  registerCommands({ context, discovery, projects, runner, artifacts, sessions, reportSession, sidebar, explorer });
   registerCodeLensSupport(context, discovery, runner);
 
   void explorer.initialize();
-  await bridge.activate();
-
-  return { discovery, projects, bridge, runner, artifacts, explorer, diagnostics };
+  return { discovery, projects, runner, artifacts, explorer, diagnostics };
 }
 
 export function deactivate(): void {

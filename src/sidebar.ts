@@ -100,7 +100,7 @@ export class PlaywrightSidebar implements vscode.Disposable {
         return [
           ...sessionItems,
           ...reportItems,
-          { type: 'action', label: 'No companion CLI runs yet', command: 'playwrightCodeLensRunner.openMicrosoftTesting', icon: 'beaker' },
+          { type: 'action', label: 'Configure CLI Projects…', command: 'playwrightCodeLensRunner.configureProjects', icon: 'checklist' },
           ...reportActions,
           { type: 'action', label: 'Open UI Profile…', command: 'playwrightCodeLensRunner.openUiProfile', icon: 'remote' },
           { type: 'action', label: 'Show Companion Output', command: 'playwrightCodeLensRunner.showCompanionOutput', icon: 'output' },
@@ -119,7 +119,7 @@ export class PlaywrightSidebar implements vscode.Disposable {
         ...reportItems,
         ...reportActions,
         { type: 'action', label: 'Open UI Profile…', command: 'playwrightCodeLensRunner.openUiProfile', icon: 'remote' },
-        { type: 'action', label: 'Open Microsoft Testing', command: 'playwrightCodeLensRunner.openMicrosoftTesting', icon: 'beaker' },
+        { type: 'action', label: 'Configure CLI Projects…', command: 'playwrightCodeLensRunner.configureProjects', icon: 'checklist' },
         { type: 'action', label: 'Show Companion Output', command: 'playwrightCodeLensRunner.showCompanionOutput', icon: 'output' },
       );
       return items;

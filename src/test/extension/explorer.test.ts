@@ -72,7 +72,7 @@ suite('Playwright Test Explorer', () => {
   });
 
   test('runs exactly one generated case through the companion backend', async () => {
-    const restoreSettings = await configure({ 'run.backend': 'companion', 'sidebar.autoFocus': false });
+    const restoreSettings = await configure({ 'sidebar.autoFocus': false });
     const originalRun = api.runner.run;
     const captured: Array<{ target: RunTarget; request: CompanionCliRunRequest }> = [];
     api.runner.run = async (target, request) => {
@@ -93,6 +93,8 @@ suite('Playwright Test Explorer', () => {
       assert.strictEqual(summary.passed, 1);
       assert.deepStrictEqual(summary.tests?.map((test) => test.titlePath), [['dynamic case 2']]);
       const item = api.explorer.getTreeItem(node);
+      const tooltip = typeof item.tooltip === 'string' ? item.tooltip : item.tooltip?.value;
+      assert.ok(tooltip?.replace(/&nbsp;/g, ' ').includes('Run selects this exact case from the companion CLI.'));
       assert.ok(item.iconPath instanceof vscode.ThemeIcon);
       assert.strictEqual(item.iconPath.id, 'pass');
       assert.strictEqual(item.iconPath.color?.id, 'testing.iconPassed');
@@ -119,28 +121,6 @@ suite('Playwright Test Explorer', () => {
     }
   });
 
-  test('delegates official Run and Debug and labels shared declarations', async () => {
-    const restoreSettings = await configure({ 'run.backend': 'official', 'sidebar.autoFocus': false });
-    const originalRun = api.bridge.run;
-    const modes: string[] = [];
-    api.bridge.run = async (selection, mode) => {
-      modes.push(mode);
-      assert.deepStrictEqual(selection.titlePaths, [['dynamic case 2']]);
-    };
-    try {
-      const node = tests().find((node) => node.label === 'dynamic case 2')!;
-      assert.match(api.explorer.getTreeItem(node).contextValue ?? '', /^playwrightExplorer\.executable\.generated\.official(?:\.result)?$/);
-      await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerDeclaration', node);
-      await vscode.commands.executeCommand('playwrightCodeLensRunner.debugExplorerDeclaration', node);
-      assert.deepStrictEqual(modes, ['run', 'debug']);
-      const tooltip = api.explorer.getTreeItem(node).tooltip;
-      assert.ok((typeof tooltip === 'string' ? tooltip : tooltip?.value)?.replace(/&nbsp;/g, ' ').includes('source declaration'));
-    } finally {
-      api.bridge.run = originalRun;
-      await restoreSettings();
-    }
-  });
-
   test('keeps test inventory available when managed run results are disabled', async () => {
     const restore = await configure({ 'sidebar.runsEnabled': false });
     try {
@@ -154,7 +134,7 @@ suite('Playwright Test Explorer', () => {
   });
 
   test('scopes file and suite runs through the same companion dispatch', async () => {
-    const restoreSettings = await configure({ 'run.backend': 'companion', 'sidebar.autoFocus': false });
+    const restoreSettings = await configure({ 'sidebar.autoFocus': false });
     const originalRun = api.runner.run;
     const calls: CompanionCliRunRequest[] = [];
     api.runner.run = async (_target, request) => {
@@ -274,11 +254,8 @@ suite('Playwright Test Explorer', () => {
     // A different path per host prevents restored editor buffers from reusing this fixture.
     const uri = vscode.Uri.joinPath(fixture.uri, 'tests', `explorer-dirty-${vscode.version}.spec.ts`);
     const source = "import { test } from '@playwright/test';\ntest('explorer dirty', async () => {});\n";
-    const restoreSettings = await configure({ 'run.backend': 'companion', 'sidebar.autoFocus': false });
+    const restoreSettings = await configure({ 'sidebar.autoFocus': false });
     const originalRun = api.runner.run;
-    const originalNativeRun = api.bridge.run;
-    let nativeCalls = 0;
-    api.bridge.run = async () => { nativeCalls++; };
     const calls: CompanionCliRunRequest[] = [];
     api.runner.run = async (_target, request) => {
       calls.push(request);
@@ -302,12 +279,9 @@ suite('Playwright Test Explorer', () => {
       await vscode.workspace.fs.delete(uri);
       await waitUntil('dirty file removed', () => !tests().some((node) => node.selection?.uri === uri.toString()));
       await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', node);
-      await vscode.commands.executeCommand('playwrightCodeLensRunner.debugExplorerItem', node);
       assert.strictEqual(calls.length, 1);
-      assert.strictEqual(nativeCalls, 0);
     } finally {
       api.runner.run = originalRun;
-      api.bridge.run = originalNativeRun;
       await vscode.workspace.fs.delete(uri).then(() => undefined, () => undefined);
       await restoreSettings();
     }

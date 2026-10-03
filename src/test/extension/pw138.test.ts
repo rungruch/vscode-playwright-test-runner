@@ -7,10 +7,6 @@ suite('Playwright 1.38 compatibility smoke', () => {
   let fixture: vscode.WorkspaceFolder;
 
   suiteSetup(async () => {
-    const official = vscode.extensions.getExtension('ms-playwright.playwright');
-    assert.ok(official, 'the required Microsoft Playwright extension is installed');
-    await official.activate();
-
     const extension = vscode.extensions.getExtension<ExtensionApi>('rungruch.playwright-codelens-runner');
     assert.ok(extension, 'extension is installed in the development host');
     api = await extension.activate();

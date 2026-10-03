@@ -4,7 +4,7 @@ export const PLAYWRIGHT_TERMINAL_COMMAND_PATTERN =
 const managedSuggestions = ['npx', 'pnpm exec', 'yarn'].flatMap((runner) =>
   ['show-report', 'show-trace', 'install'].map((command) => `${runner} playwright ${command}`));
 
-/** Avoid Microsoft's earlier-registered links sending input to our read-only terminal. */
+/** Keep suggested commands clickable in the companion's read-only output terminal. */
 export class CompanionTerminalOutputFormatter {
   private pending = '';
 

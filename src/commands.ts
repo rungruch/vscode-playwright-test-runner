@@ -27,7 +27,6 @@ import { supportsFailOnFlakyTests, supportsSnapshotUpdateModes } from './core/ve
 import { DiscoveryService } from './discoveryService';
 import { probeCliVersion } from './executor';
 import { InteractiveSessionManager } from './interactiveSessions';
-import { OfficialPlaywrightBridge } from './officialPlaywrightBridge';
 import { ProjectPicker } from './projectPicker';
 import { ReportSessionManager } from './reportSession';
 import { RunTarget, targetLabel } from './runTarget';
@@ -39,7 +38,6 @@ import { ExplorerElement, PlaywrightTestExplorer } from './testExplorer';
 export interface CommandDeps {
   context: vscode.ExtensionContext;
   discovery: DiscoveryService;
-  bridge: OfficialPlaywrightBridge;
   projects: ProjectPicker;
   runner: CompanionCliRunner;
   artifacts: ArtifactService;
@@ -56,7 +54,7 @@ export function registerCommands(deps: CommandDeps): void {
     context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 
   register('playwrightCodeLensRunner.refreshTests', async () => {
-    await Promise.all([deps.bridge.refresh(), deps.discovery.refreshAll()]);
+    await deps.discovery.refreshAll();
   });
   register('playwrightCodeLensRunner.openTestExplorer', () => vscode.commands.executeCommand('playwrightCodeLensRunner.testsView.focus'));
   register('playwrightCodeLensRunner.refreshTestExplorer', () => deps.explorer.refresh());
@@ -70,18 +68,11 @@ export function registerCommands(deps: CommandDeps): void {
   });
   register('playwrightCodeLensRunner.openExplorerItem', (element?: ExplorerElement) => openExplorerItem(element));
   register('playwrightCodeLensRunner.showExplorerOutput', (element?: ExplorerElement) => deps.explorer.showResultOutput(element));
-  register('playwrightCodeLensRunner.runExplorerItem', (element?: ExplorerElement) => executeExplorerItem(deps, element, 'run'));
-  register('playwrightCodeLensRunner.runExplorerDeclaration', (element?: ExplorerElement) => executeExplorerItem(deps, element, 'run'));
-  register('playwrightCodeLensRunner.debugExplorerItem', (element?: ExplorerElement) => executeExplorerItem(deps, element, 'debug'));
-  register('playwrightCodeLensRunner.debugExplorerDeclaration', (element?: ExplorerElement) => executeExplorerItem(deps, element, 'debug'));
+  register('playwrightCodeLensRunner.runExplorerItem', (element?: ExplorerElement) => executeExplorerItem(deps, element));
   register('playwrightCodeLensRunner.configureProjects', () => deps.projects.configure());
-  register('playwrightCodeLensRunner.openOfficialSettings', () => deps.bridge.openOfficialSettings());
-  register('playwrightCodeLensRunner.rerunLast', () => deps.bridge.rerunLast());
 
   register('playwrightCodeLensRunner.runTest', (selection?: EditorTestSelection) => runCommand(deps, selection, 'test'));
-  register('playwrightCodeLensRunner.debugTest', (selection?: EditorTestSelection) => delegatedTestCommand(deps, selection, 'debug'));
   register('playwrightCodeLensRunner.runFile', (arg?: EditorTestSelection | vscode.Uri) => runCommand(deps, arg, 'file'));
-  register('playwrightCodeLensRunner.debugFile', (arg?: EditorTestSelection | vscode.Uri) => delegatedFileCommand(deps, arg, 'debug'));
   register('playwrightCodeLensRunner.inspectTest', (arg?: EditorTestSelection | vscode.Uri) => interactiveCliCommand(deps, arg, 'debug'));
   register('playwrightCodeLensRunner.openUi', (arg?: EditorTestSelection | vscode.Uri) => interactiveCliCommand(deps, arg, 'ui'));
   register('playwrightCodeLensRunner.more', (selection?: EditorTestSelection) => moreCommand(deps, selection));
@@ -118,8 +109,6 @@ export function registerCommands(deps: CommandDeps): void {
     return openFailureCommand('failure' in item ? item.failure : item);
   });
   register('playwrightCodeLensRunner.showCompanionOutput', (arg?: unknown) => deps.runner.showOutput(runIdFromArg(arg)));
-  register('playwrightCodeLensRunner.openMicrosoftTesting', () => vscode.commands.executeCommand('workbench.view.extension.test'));
-
   register('playwrightCodeLensRunner.stopInteractiveSession', () => deps.sessions.stop());
   register('playwrightCodeLensRunner.stopReportServer', () => deps.reportSession.stop());
   register('playwrightCodeLensRunner.restartReportServer', () => restartReportServerCommand(deps));
@@ -138,9 +127,7 @@ async function openExplorerItem(element: ExplorerElement | undefined): Promise<v
   await vscode.window.showTextDocument(document, { preview: true, selection: new vscode.Range(position, position) });
 }
 
-async function executeExplorerItem(
-  deps: CommandDeps, element: ExplorerElement | undefined, mode: 'run' | 'debug',
-): Promise<void> {
+async function executeExplorerItem(deps: CommandDeps, element: ExplorerElement | undefined): Promise<void> {
   const requested = element && deps.explorer.selectionFor(element);
   if (!requested) {
     void vscode.window.showInformationMessage('This test inventory changed or is unavailable. Refresh Test Explorer and choose the current action.');
@@ -152,19 +139,13 @@ async function executeExplorerItem(
       return;
     }
     const selection = prepared.selection;
-    if (mode === 'run') {
-      await runCommand(deps, selection, selection.kind === 'file' ? 'file' : 'test');
-    } else if (selection.kind === 'file') {
-      await delegatedFileCommand(deps, selection, 'debug');
-    } else {
-      await delegatedTestCommand(deps, selection, 'debug');
-    }
+    await runCommand(deps, selection, selection.kind === 'file' ? 'file' : 'test');
   } catch (error) {
     void vscode.window.showErrorMessage(`Could not prepare the selected Playwright test: ${errorMessage(error)}`);
   }
 }
 
-/** Dispatch normal runs using the selected file's current backend setting. */
+/** Dispatch normal runs through the companion CLI using the selected file's config. */
 async function runCommand(
   deps: CommandDeps,
   arg: EditorTestSelection | vscode.Uri | undefined,
@@ -172,14 +153,6 @@ async function runCommand(
 ): Promise<void> {
   const uri = isEditorSelection(arg) ? vscode.Uri.file(arg.file)
     : isUri(arg) ? arg : vscode.window.activeTextEditor?.document.uri;
-  if (new Settings(uri).runBackend === 'official') {
-    if (scope === 'file') {
-      await delegatedFileCommand(deps, arg, 'run');
-    } else {
-      await delegatedTestCommand(deps, isEditorSelection(arg) ? arg : undefined, 'run');
-    }
-    return;
-  }
   if (scope === 'file') {
     const selection: EditorTestSelection | vscode.Uri | undefined = isEditorSelection(arg)
       ? { ...arg, kind: 'file', position: { line: 0, character: 0 },
@@ -189,39 +162,6 @@ async function runCommand(
   } else {
     await companionRunCommand(deps, arg);
   }
-}
-
-async function delegatedTestCommand(
-  deps: CommandDeps,
-  selection: EditorTestSelection | undefined,
-  mode: 'run' | 'debug',
-): Promise<void> {
-  if (isEditorSelection(selection)) {
-    await deps.bridge.run(selection, mode);
-    await focusNativeResults(selection.file);
-    return;
-  }
-  await deps.bridge.runAtActiveCursor(mode);
-  await focusNativeResults(vscode.window.activeTextEditor?.document.uri.fsPath);
-}
-
-async function delegatedFileCommand(
-  deps: CommandDeps,
-  arg: EditorTestSelection | vscode.Uri | undefined,
-  mode: 'run' | 'debug',
-): Promise<void> {
-  if (isEditorSelection(arg)) {
-    await deps.bridge.run({ ...arg, kind: 'file', position: { line: 0, character: 0 }, fullTitle: undefined }, mode);
-    scheduleNativeFocus(arg.file);
-    return;
-  }
-  const uri = isUri(arg) ? arg : vscode.window.activeTextEditor?.document.uri;
-  if (!uri) {
-    void vscode.window.showInformationMessage('Open a Playwright test file first.');
-    return;
-  }
-  await deps.bridge.runUri(uri, mode);
-  scheduleNativeFocus(uri.fsPath);
 }
 
 async function interactiveCliCommand(
@@ -292,10 +232,8 @@ async function moreCommand(deps: CommandDeps, selection: EditorTestSelection | u
     void vscode.window.showInformationMessage('No Playwright selection found at the current position.');
     return;
   }
-  const backend = new Settings(vscode.Uri.file(resolved.file)).runBackend;
   const choices = [
-    { label: '$(play) Run', description: backend === 'companion' ? 'Companion CLI · normal run' : 'Microsoft Testing', action: 'run' as const },
-    { label: '$(debug) Debug', description: 'Microsoft Testing', action: 'debug' as const },
+    { label: '$(play) Run', description: 'Companion CLI · normal run', action: 'run' as const },
     ...(resolved.kind === 'file' ? [] : [{ label: '$(eye) Inspect', description: 'Companion CLI', action: 'inspect' as const }]),
     { label: '$(browser) Playwright UI', description: 'Companion CLI', action: 'ui' as const },
     { label: '$(beaker) Flake Lab', description: 'Companion CLI · repeat selected scope', action: 'flake' as const },
@@ -317,8 +255,6 @@ async function moreCommand(deps: CommandDeps, selection: EditorTestSelection | u
   }
   if (picked.action === 'run') {
     await runCommand(deps, resolved, resolved.kind === 'file' ? 'file' : 'test');
-  } else if (picked.action === 'debug') {
-    await delegatedTestCommand(deps, resolved, 'debug');
   } else if (picked.action === 'inspect') {
     await interactiveCliCommand(deps, resolved, 'debug');
   } else if (picked.action === 'ui') {
@@ -1275,19 +1211,6 @@ async function focusCompanionFor(target: RunTarget): Promise<void> {
 async function focusCompanionView(): Promise<void> {
   await vscode.commands.executeCommand('workbench.view.extension.playwrightCodeLensRunner');
   await vscode.commands.executeCommand('playwrightCodeLensRunner.testsView.focus').then(undefined, () => undefined);
-}
-
-async function focusNativeResults(file: string | undefined): Promise<void> {
-  if (new Settings(file ? vscode.Uri.file(file) : undefined).sidebarAutoFocus) {
-    await vscode.commands.executeCommand('workbench.view.extension.test');
-  }
-}
-
-/** Lets Microsoft's asynchronous URI dispatch start before changing views. */
-function scheduleNativeFocus(file: string): void {
-  setTimeout(() => {
-    void focusNativeResults(file);
-  }, 5_000);
 }
 
 async function showReportCommand(deps: CommandDeps): Promise<void> {

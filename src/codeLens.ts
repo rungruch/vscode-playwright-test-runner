@@ -16,8 +16,7 @@ const TEST_DOCUMENTS: vscode.DocumentSelector = [
 
 /**
  * Editor-first Playwright actions backed by fast AST and CLI discovery.
- * Run uses the configured companion or Microsoft backend; Debug delegates
- * to Microsoft's Playwright extension.
+ * Run uses the companion CLI; Inspector and UI launch scoped CLI sessions.
  */
 export class PlaywrightCodeLensProvider implements vscode.CodeLensProvider, vscode.Disposable {
   private readonly emitter = new vscode.EventEmitter<void>();
@@ -224,19 +223,6 @@ function addActions(
         range,
         label,
         selection.kind === 'file' ? 'playwrightCodeLensRunner.runFile' : 'playwrightCodeLensRunner.runTest',
-        selection,
-      );
-    } else if (action === 'debug') {
-      const label = density === 'icon-only'
-        ? '$(debug)'
-        : density === 'short'
-          ? '$(debug) Debug'
-          : selection.kind === 'file' ? '$(debug) Debug File' : `$(debug) Debug ${selection.kind === 'suite' ? 'Suite' : 'Test'}`;
-      addLens(
-        lenses,
-        range,
-        label,
-        selection.kind === 'file' ? 'playwrightCodeLensRunner.debugFile' : 'playwrightCodeLensRunner.debugTest',
         selection,
       );
     } else if (action === 'flake') {

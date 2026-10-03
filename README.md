@@ -4,39 +4,37 @@
   <img src="public/icon.png" width="128" alt="Playwright CodeLens Runner icon">
 </p>
 
-Browse every Playwright test in Test Explorer, or run, debug, inspect, and open tests in UI mode from the editor line where each test is declared.
+Browse every Playwright test in Test Explorer, or run, inspect, and open tests in UI mode from the editor line where each test is declared.
 
-Version 4.2 unifies Run actions with a configurable backend and makes companion CLI runs the default. Choose Microsoft's Playwright extension through `run.backend`; Debug continues using Microsoft Testing.
-
-Playwright CodeLens Runner is a CodeLens companion to [Playwright Test for VS Code](https://marketplace.visualstudio.com/items?itemName=ms-playwright.playwright). Microsoft's official extension remains the only native test provider; this extension adds convenient CodeLens actions and carefully scoped Playwright CLI tools.
+Playwright CodeLens Runner discovers Playwright configs in the workspace and runs tests through each project's Playwright CLI. It provides CodeLens actions, Test Explorer results, Inspector and UI sessions, config selection, and artifact tools without requiring another VS Code extension.
 
 ## Test Explorer
 
-Open the **Playwright** Activity Bar icon to see **Test Explorer** with live run results, a **Run History & Sessions** group, and a separate Artifacts view. Tests load automatically across all Playwright configs and workspace roots, without opening their source files. Under each config, expand folders to browse the project's directory structure, then files, nested suites, and individual tests. Files show their filenames; folders follow paths relative to the workspace root. Folders and files share alphabetical order. Click a file, suite, or test to open its source; use its inline **Run** or **Debug** action to execute it.
+Open the **Playwright** Activity Bar icon to see **Test Explorer** with live run results, a **Run History & Sessions** group, and a separate Artifacts view. Tests load automatically across all Playwright configs and workspace roots, without opening their source files. Under each config, expand folders to browse the project's directory structure, then files, nested suites, and individual tests. Files show their filenames; folders follow paths relative to the workspace root. Folders and files share alphabetical order. Click a file, suite, or test to open its source; use its inline **Run** action to execute it.
 
 Discovery uses Playwright itself, including custom test patterns and loop-generated cases. Project names, tags, and skipped status appear in tooltips. All discovered projects are listed independently of the projects selected for execution. Configless projects are scanned when a Playwright Test dependency is declared or locally installed, or when a custom CLI is configured.
 
-**Run** follows `playwrightCodeLensRunner.run.backend` and defaults to the companion runner, with results directly on the tests in **Test Explorer**. **Debug** uses Microsoft's extension and VS Code Testing. Each generated case is listed separately: companion Run selects the exact case, while **Run Declaration** (with the official backend) and **Debug Declaration** target the cases at its shared source declaration. Microsoft actions use Microsoft's configured projects and config selection.
+**Run** uses the companion CLI and shows results directly on tests in **Test Explorer**. Each generated case is listed separately, and Run selects the exact case. Inspector and Playwright UI actions use the active CLI config and selected CLI projects.
 
 Saved edits, file creation/deletion, config changes, and configured fixture/data watch patterns refresh the inventory automatically. The previous tree remains visible while refreshing; outdated entries cannot run until discovery succeeds. Failures show **Retry Discovery** and **Discovery Details** under the affected config. Use the view's **Refresh** and **Collapse All** controls, or **Playwright: Open Test Explorer** from Command Palette. Navigation remains available on retained rows after discovery failures.
 
 ## CodeLens at a glance
 
 ```text
-Run File · Debug File · Playwright UI · CLI Config: playwright.config.ts · More…
+Run File · Playwright UI · CLI Config: playwright.config.ts · More…
 
-Run Suite · Debug Suite · Inspect Suite · Playwright UI · More…
+Run Suite · Inspect Suite · Playwright UI · More…
 test.describe('checkout', () => {
 
-  Run Test · Debug Test · Inspect Test · Playwright UI · More…
+  Run Test · Inspect Test · Playwright UI · More…
   test('submits an order', async ({ page }) => {
 ```
 
 The CodeLens workbench supports four layouts:
 
 - `full` keeps the complete action sets. Files also show the resolved **CLI Config**, and generated tests show **Cases (N)…**.
-- `compact` shows `Run · Debug · More…`; CLI config selection, Inspector/UI, and generated cases remain available inside **More…**.
-- `companion-only` shows Run, Inspect, Playwright UI, and Flake Lab without Debug. Run still follows the selected backend.
+- `compact` shows `Run · More…`; CLI config selection, Inspector/UI, and generated cases remain available inside **More…**.
+- `companion-only` shows Run, Inspect, Playwright UI, and Flake Lab.
 - `custom` uses separate `codeLens.fileActions`, `codeLens.suiteActions`, and `codeLens.testActions` arrays. The file-only `config` action and generated-test-only `cases` action are configurable too.
 
 For example:
@@ -44,40 +42,31 @@ For example:
 ```json
 {
   "playwrightCodeLensRunner.codeLens.layout": "custom",
-  "playwrightCodeLensRunner.codeLens.fileActions": ["run", "debug", "config", "more"],
+  "playwrightCodeLensRunner.codeLens.fileActions": ["run", "config", "more"],
   "playwrightCodeLensRunner.codeLens.suiteActions": ["run", "inspect", "ui"],
-  "playwrightCodeLensRunner.codeLens.testActions": ["run", "debug", "inspect", "cases", "more"]
+  "playwrightCodeLensRunner.codeLens.testActions": ["run", "inspect", "cases", "more"]
 }
 ```
 
-**Run uses the companion CLI runner by default**, with live CodeLens status and results in **Test Explorer**. Choose Microsoft's Playwright extension for Run instead with:
+Run actions in CodeLens, Test Explorer, the Command Palette, and editor menus all use the selected Playwright CLI config. Existing custom `companionRun` CodeLens entries remain aliases for `run`; including both produces one Run action.
 
-```json
-{
-  "playwrightCodeLensRunner.run.backend": "official"
-}
-```
-
-The setting accepts `companion` (default) or `official`, can be configured per workspace folder, and applies immediately to CodeLens, **More…**, Command Palette Run commands, and the editor Run File button. **Debug** always uses Microsoft’s extension. Existing custom `companionRun` CodeLens entries become aliases for `run`; including both produces one Run action using the selected backend.
-
-Loop-generated tests remain one declaration. Run with either backend, Microsoft Debug, and the declaration's direct Inspector/UI actions target all generated cases at that source line. **Cases (N)…** lets you choose one exact case for Inspector or UI, combining the declaration line with file- and title-boundary-aware filtering.
+Loop-generated tests remain one source declaration and appear as separate Test Explorer entries. A Run action selects one exact case. **Cases (N)…** lets you choose one exact case for Inspector or UI, combining the declaration line with file- and title-boundary-aware filtering.
 
 | Action | Execution owner | Result location |
 | --- | --- | --- |
-| Run (default) | Playwright CodeLens Runner | Test Explorer, live CodeLens status, and colored CLI output |
-| Run (`official`) / Debug | Microsoft Playwright extension | VS Code Testing, gutter, output, duration, and debugger |
+| Run | Playwright CodeLens Runner | Test Explorer, live CodeLens status, and colored CLI output |
 | Inspect | Playwright CodeLens Runner | Playwright Inspector and an integrated terminal |
 | Playwright UI | Playwright CodeLens Runner | Playwright UI and an integrated terminal |
 
 ## Companion Runs, Flake Lab, and sidebar dashboard
 
-**Run Companion Test (Normal CLI Run)** explicitly uses the companion backend regardless of `run.backend` and remains available through Command Palette (`playwrightCodeLensRunner.runCompanion`). It runs tests with target-scoped arguments without native VS Code test run duplication and without Flake Lab's repeating overhead.
+**Run Companion Test (Normal CLI Run)** remains available through Command Palette (`playwrightCodeLensRunner.runCompanion`). It runs tests with target-scoped arguments without Flake Lab's repeating overhead.
 
-**Flake Lab** is a companion CLI run for the current file, suite, test, or generated-case declaration. It deliberately does not create a native VS Code test run. By default it uses `--repeat-each 10`, `--workers 1`, `--retries 1`, `--trace on`, and `--fail-on-flaky-tests`; the last flag requires Playwright Test 1.52 or later.
+**Flake Lab** is a companion CLI run for the current file, suite, test, or generated-case declaration. By default it uses `--repeat-each 10`, `--workers 1`, `--retries 1`, `--trace on`, and `--fail-on-flaky-tests`; the last flag requires Playwright Test 1.52 or later.
 
-The **Test Explorer** shows running, passed, failed, flaky, and skipped icons on tests, with durations and aggregate status on their files, suites, and folders. A summary above the tree shows current progress or the last result. Hover a failed test for its error, or use **Show Test Run Output** to open its colored output. A narrow rerun preserves other tests’ results while their runs remain in history. Expand **Run History & Sessions** below the test inventory for retained summaries, totals, failures, and active UI/report sessions. Concurrent runs show completed and active counts (for example, `3/10 completed · 5 running`), while each finished test receives its result immediately without changing the status of tests that are still running. Flake Lab keeps one row per source test and aggregates its repetitions into live completed/running counts and final clean, flaky, failed, or skipped outcomes. The explorer toolbar provides **Stop**, **Rerun Failed**, and **Show Companion Output**. Its menu includes Flake Lab, Clear History, and Microsoft Testing. Set `playwrightCodeLensRunner.sidebar.runsEnabled` to `false` to hide managed result decorations and history and launch Companion runs, Flake Lab, or cached failed-test reruns directly in an integrated terminal instead. The test inventory remains available. Terminal-only runs use the generated Playwright arguments without the managed reporters or summary updates; the Artifacts view remains available.
+The **Test Explorer** shows running, passed, failed, flaky, and skipped icons on tests, with durations and aggregate status on their files, suites, and folders. A summary above the tree shows current progress or the last result. Hover a failed test for its error, or use **Show Test Run Output** to open its colored output. A narrow rerun preserves other tests’ results while their runs remain in history. Expand **Run History & Sessions** below the test inventory for retained summaries, totals, failures, and active UI/report sessions. Concurrent runs show completed and active counts (for example, `3/10 completed · 5 running`), while each finished test receives its result immediately without changing the status of tests that are still running. Flake Lab keeps one row per source test and aggregates its repetitions into live completed/running counts and final clean, flaky, failed, or skipped outcomes. The explorer toolbar provides **Stop**, **Rerun Failed**, and **Show Companion Output**. Its menu includes Flake Lab, Clear History, and Configure CLI Projects. Set `playwrightCodeLensRunner.sidebar.runsEnabled` to `false` to hide managed result decorations and history and launch companion runs, Flake Lab, or cached failed-test reruns directly in an integrated terminal instead. The test inventory remains available. Terminal-only runs use the generated Playwright arguments without the managed reporters or summary updates; the Artifacts view remains available.
 
-Companion output links open reports, traces, and other CLI suggestions using that run's Playwright installation, working directory, and environment. Reports use the managed report session. Suggestions appear as `npm exec -- playwright` so Microsoft's terminal link provider does not intercept clicks in read-only output. Live step decorations share the 100 ms update batching, retain completed timings, and clear stale lines after edits. Disabling `playwrightCodeLensRunner.executionDecorations.enabled` before a run prevents step event collection.
+Companion output links open reports, traces, and other CLI suggestions using that run's Playwright installation, working directory, and environment. Reports use the managed report session. Suggestions appear as `npm exec -- playwright` so terminal link handling does not intercept clicks in read-only output. Live step decorations share the 100 ms update batching, retain completed timings, and clear stale lines after edits. Disabling `playwrightCodeLensRunner.executionDecorations.enabled` before a run prevents step event collection.
 
 Use **Update Snapshots** in **More…** or the Test Explorer context menu to update snapshots for the selected scope. Normal companion Run actions default to `playwrightCodeLensRunner.updateSnapshots: "config"`, preserving your Playwright configuration. Choose `none` to prevent updates, or `all`, `changed`, or `missing` for an explicit override (Playwright 1.50+). Older versions support configured snapshot modes and the one-off Update Snapshots action, which uses your installed Playwright CLI's default update mode.
 
@@ -104,38 +93,36 @@ Remote UI profiles add `--ui-host` and `--ui-port` safely as CLI arguments:
 }
 ```
 
-Non-loopback profiles display a network-exposure warning before launch. The extension focuses Test Explorer after companion actions and Microsoft Testing after native Run/Debug by default; set `playwrightCodeLensRunner.sidebar.autoFocus` to `false` to opt out. View placement remains entirely under VS Code and user control.
+Non-loopback profiles display a network-exposure warning before launch. The extension focuses Test Explorer after run actions by default; set `playwrightCodeLensRunner.sidebar.autoFocus` to `false` to opt out. View placement remains entirely under VS Code and user control.
 
-Run and Debug delegate to VS Code Testing, so editor actions update the same Microsoft-owned test results as the Testing view. Inspector and UI intentionally remain standalone CLI sessions and do not create duplicate native test runs.
+Run and result capture use the companion CLI and this extension's Test Explorer. Inspector and UI remain standalone CLI sessions.
 
 ## Why use it
 
-- Run or debug a file, suite, or test without leaving the editor.
+- Run a file, suite, or test without leaving the editor.
 - Open an exact suite or test in Playwright Inspector or Playwright UI.
-- Keep Microsoft as the sole `TestController`, avoiding duplicate execution and competing results.
 - Discover nested suites, top-level tests, duplicate titles, and data-driven cases through Playwright itself.
 - Collapse loop-generated cases at one source declaration into one CodeLens group.
-- Select one exact generated case for Inspector or Playwright UI without changing native Run/Debug scope.
+- Select one exact generated case for Run, Inspector, or Playwright UI.
 - Work across multiple configs, workspace roots, cross-root `testDir` ownership, and nested monorepo packages.
 - Show discovery failures in the editor with Details, Retry, and CLI-config recovery actions.
 - Resolve overlapping CLI config ownership without interrupting CodeLens calculation, remember explicit choices per file, and display the active CLI config in the file lens.
 - Preserve config, working directory, environment, extra options, and paths containing spaces.
-- Choose companion CLI projects independently from Microsoft's private project selection.
+- Choose CLI projects for companion Run, Flake Lab, Inspector, and Playwright UI per config.
 
 ## Requirements
 
 - VS Code 1.125 or newer on the extension host
-- [Playwright Test for VS Code](https://marketplace.visualstudio.com/items?itemName=ms-playwright.playwright), installed automatically as an extension dependency. This extension is validated against the latest published official release, `1.1.19`, and remains pinned to it in the test matrix.
 - Node.js 22.13 or newer for contributors; Node.js 24 LTS is recommended. The extension host runtime itself is provided by VS Code.
 - `@playwright/test` 1.38 or newer in the workspace or a parent package root
 - A trusted workspace, because Playwright discovery and CLI tools execute workspace configuration and test code
 
 ## Getting started
 
-1. Install **Playwright CodeLens Runner**. VS Code also installs Microsoft's required Playwright extension.
+1. Install **Playwright CodeLens Runner**.
 2. Open a trusted workspace containing a Playwright config or test file.
-3. Open **Playwright → Test Explorer** to browse all tests, then click **Run** or **Debug** beside a file, suite, or test.
-4. Configure native projects and browsers in Microsoft's Testing view, or use **Playwright: Configure CLI Projects** for companion runs, Inspector, and Playwright UI.
+3. Open **Playwright → Test Explorer** to browse tests and click **Run** beside a file, suite, or test.
+4. Use **Playwright: Configure CLI Projects** to select projects for companion CLI workflows.
 5. Open a test file to use its CodeLens actions directly in the editor.
 
 Conventional `playwright*.config.{js,cjs,mjs,ts,cts,mts}` files are discovered automatically, including variants such as `playwright.no-db.config.ts` and `playwright.pdf.config.ts`. For any other filename, list it explicitly in `playwrightCodeLensRunner.configFiles`. Custom test patterns, configless workspaces, multi-root workspaces, and nested monorepos are also supported.
@@ -163,21 +150,21 @@ Available values are `config`, `chromium`, `firefox`, and `webkit`.
 - When no projects are defined, the extension uses Playwright's `--browser` option.
 - If projects use custom names, keep `config` and select them through **Configure CLI Projects**.
 
-This setting affects Inspector only. It does not change Playwright UI or Microsoft-owned Run/Debug behavior.
+This setting affects Inspector only. It does not change Playwright UI.
 
 ## Project ownership
 
-Microsoft's enabled configs and projects are private to the official extension and control native Run/Debug. Playwright CodeLens Runner never reads Microsoft internals.
+Playwright CodeLens Runner discovers and selects configs for its CLI runs. Configure `playwrightCodeLensRunner.configFiles` to restrict discovery, or use the **CLI Config** CodeLens to choose and remember an owner for a file when configs overlap.
 
-**Configure CLI Projects** stores a separate project selection for Inspector and Playwright UI. This separation is intentional: changing companion CLI projects cannot silently alter the official Testing view.
+**Configure CLI Projects** stores a project selection for companion CLI workflows for each config.
 
 With `codeLens.fastStaticDiscovery` enabled (the default), CodeLens renders source-based actions before CLI ownership discovery finishes. Parsed declarations are cached by document version. Background CLI discovery supplies the verified config, projects, and generated cases; unsaved edits keep their current source positions. Disable this setting to wait for CLI verification before rendering actions.
 
 Static discovery recognizes aliases imported from `@playwright/test` or local fixture modules, namespace imports, and extended or merged fixtures. Imported Jest declarations are excluded. Files without a Playwright config or recognized imports require `codeLens.allowUnverifiedTests: true` for provisional unbound `test`/`it`/`describe` wrappers; companion execution still verifies CLI ownership.
 
-Companion Run, Flake Lab, Inspector, and scoped Playwright UI actions save the selected test document before verifying its declaration and launching. Failed-test reruns save their selected test files. If saving fails, the selection disappears, or the source changes during preparation, the action stops with a message to retry the current selection. Native Run and Debug remain owned by Microsoft Testing.
+Run, Flake Lab, Inspector, and scoped Playwright UI actions save the selected test document before verifying its declaration and launching. Failed-test reruns save their selected test files. If saving fails, the selection disappears, or the source changes during preparation, the action stops with a message to retry the current selection.
 
-The **CLI Config** file lens is also companion-only. Its initial target can be provisional. Background discovery resolves ownership noninteractively: it revalidates a remembered choice, otherwise selects a deterministic config whose Playwright discovery owns the file. Use **Select CLI Config for File** to choose another overlapping config and remember it for that file. Configs may own sibling directories or tests in another workspace root; they do not need to be ancestors of the test file.
+The **CLI Config** file lens can start with a provisional target. Background discovery resolves ownership noninteractively: it revalidates a remembered choice, otherwise selects a deterministic config whose Playwright discovery owns the file. Use **Select CLI Config for File** to choose another overlapping config and remember it for that file. Configs may own sibling directories or tests in another workspace root; they do not need to be ancestors of the test file.
 
 Saved and externally changed test files invalidate affected targets’ test data, retain CLI-version metadata, and refresh changed or visible files after a short debounce. Full inventories are rebuilt for explicit refreshes, config changes, or commands that need them. Known persisted or discovered owners are refreshed together, including sibling and cross-root layouts. File discovery retains open documents and up to 128 inactive entries per target; explicit Retry rechecks the CLI version.
 
@@ -191,15 +178,13 @@ Open the Command Palette and search for **Playwright**:
 
 - **Refresh Tests**
 - **Configure CLI Projects**
-- **Open Microsoft Playwright Settings**
-- **Run Test** / **Debug Test**
-- **Run All Tests in File** / **Debug All Tests in File**
+- **Run Test**
+- **Run All Tests in File**
 - **Run Test with Playwright Inspector**
 - **Open in Playwright UI**
 - **More Playwright Actions…** / **Pick an Exact Generated Case**
 - **Show Playwright Discovery Details** / **Retry Playwright Discovery**
 - **Select CLI Config for Current File** — run this from Command Palette (`Cmd+Shift+P`) to choose and remember the companion CLI config for the active file
-- **Rerun Last Run**
 - **Run Flake Lab** / **Rerun Failed Companion Tests**
 - **Open Changed Tests in Playwright UI** / **Open Last Failed Tests in Playwright UI**
 - **Tag Actions…** / **Open Playwright UI Profile…**
@@ -208,7 +193,7 @@ Open the Command Palette and search for **Playwright**:
 - **Show HTML Report** / **Show Trace**
 - **Record New Test (Codegen)**
 
-Refresh and Rerun delegate to VS Code Testing. Report, trace, codegen, Inspector, and UI use the resolved workspace Playwright CLI.
+Refresh, config selection, project selection, report, trace, codegen, Inspector, UI, and test runs use this extension's Playwright CLI integration.
 
 Discovery Details and Retry preserve file scope only when the active document matches `playwrightCodeLensRunner.codeLens.pattern`; otherwise they ask for a CLI config. Diagnostics include scope, config, working directory, CLI version, projects, duration, and a shell-quoted command preview; sensitive option values and configured environment values are redacted.
 
@@ -224,10 +209,9 @@ All commands and settings live in the `playwrightCodeLensRunner.*` namespace. Ve
 | `playwrightCodeLensRunner.cli.executable` | Explicit CLI executable such as `npx`, `pnpm`, or a local binary | automatic |
 | `playwrightCodeLensRunner.cli.arguments` | Arguments inserted before the Playwright subcommand | `[]` |
 | `playwrightCodeLensRunner.workingDirectory` | Companion CLI working directory | config directory |
-| `playwrightCodeLensRunner.runOptions` | Extra Inspector and Playwright UI options | `[]` |
+| `playwrightCodeLensRunner.runOptions` | Extra Run, Flake Lab, Inspector, and Playwright UI options | `[]` |
 | `playwrightCodeLensRunner.inspector.browser` | Inspector browser/project override | `config` |
 | `playwrightCodeLensRunner.browser` | Default browser for companion modes | `config` |
-| `playwrightCodeLensRunner.run.backend` | Backend for unified Run: `companion` or `official`; Debug stays Microsoft | `companion` |
 | `playwrightCodeLensRunner.companion.browser` | Companion Run browser override; explicit `config` opts out of the default | inherits `browser` |
 | `playwrightCodeLensRunner.flakeLab.browser` | Flake Lab browser override; explicit `config` opts out of the default | inherits `browser` |
 | `playwrightCodeLensRunner.environment` | Environment for discovery and CLI processes | `{}` |
@@ -244,11 +228,11 @@ All commands and settings live in the `playwrightCodeLensRunner.*` namespace. Ve
 | `playwrightCodeLensRunner.codeLens.enabled` | Enable editor actions | `true` |
 | `playwrightCodeLensRunner.codeLens.pattern` | Files receiving CodeLens actions | `**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}` |
 | `playwrightCodeLensRunner.codeLens.layout` | `full`, `compact`, `companion-only`, or `custom` CodeLens layout | `full` |
-| `playwrightCodeLensRunner.codeLens.fileActions` | Custom file actions: `run`, `debug`, `ui`, `config`, `more` | `run`, `debug`, `ui`, `config` |
-| `playwrightCodeLensRunner.codeLens.suiteActions` | Custom actions for suite lenses | `run`, `debug`, `inspect`, `ui` |
-| `playwrightCodeLensRunner.codeLens.testActions` | Custom test actions, including generated-only `cases` | `run`, `debug`, `inspect`, `ui`, `cases` |
+| `playwrightCodeLensRunner.codeLens.fileActions` | Custom file actions: `run`, `ui`, `config`, `more` | `run`, `ui`, `config` |
+| `playwrightCodeLensRunner.codeLens.suiteActions` | Custom actions for suite lenses | `run`, `inspect`, `ui` |
+| `playwrightCodeLensRunner.codeLens.testActions` | Custom test actions, including generated-only `cases` | `run`, `inspect`, `ui`, `cases` |
 
-Paths and environment values support `${workspaceFolder}`, `${packageRoot}`, and `${configDir}`. Companion CLI options apply when Run uses the companion backend; Microsoft's native Run/Debug options remain owned by its extension.
+Paths and environment values support `${workspaceFolder}`, `${packageRoot}`, and `${configDir}`. CLI options apply to companion Run, Flake Lab, Inspector, and Playwright UI.
 
 ## Marketplace identity
 
@@ -274,7 +258,7 @@ npm run package
 npm run vsix
 ```
 
-The UI smoke suite launches VS Code 1.125.1 with the pinned Microsoft Playwright extension and a fresh temporary workspace and user profile for each test. It covers CodeLens execution and visible results, report links in read-only output, discovery diagnostics and repair, live step decorations, and the snapshot update menu. Run `xvfb-run -a npm run test:ui` on headless Linux. CI runs this suite on Linux; failures retain screenshots, Playwright traces, and VS Code logs in `.vscode-test/ui-results`, with an HTML report in `.vscode-test/ui-report`.
+The UI smoke suite launches VS Code 1.125.1 with a fresh temporary workspace and user profile for each test. It covers CodeLens execution and visible results, report links in read-only output, discovery diagnostics and repair, live step decorations, and the snapshot update menu. Run `xvfb-run -a npm run test:ui` on headless Linux. CI runs this suite on Linux; failures retain screenshots, Playwright traces, and VS Code logs in `.vscode-test/ui-results`, with an HTML report in `.vscode-test/ui-report`.
 
 ### GitHub releases
 
@@ -301,7 +285,7 @@ The [Test Explorer benchmark](benchmarks/explorer-results.md) compares the curre
 
 ### Test matrix
 
-Extension-host tests install `ms-playwright.playwright@1.1.19` and run against browserless fixtures:
+Extension-host tests run against browserless Playwright fixtures without installing another VS Code extension:
 
 | Suite | Host | Fixture |
 | --- | --- | --- |
@@ -310,7 +294,7 @@ Extension-host tests install `ms-playwright.playwright@1.1.19` and run against b
 | Playwright compatibility smoke | Earliest tested VS Code 1.125 patch (`1.125.1`) | `fixtures/pw138` (Playwright `1.38.0`) |
 | Multi-root ownership and discovery | Earliest tested VS Code 1.125 patch (`1.125.1`) | `fixtures/multipkg` with overlapping, sibling-`testDir`, and cross-root configs (Playwright `1.62.1`) |
 
-Playwright `1.38.0` remains the supported minimum despite newer maintained fixtures. The official Playwright extension remains pinned at its latest published release, `1.1.19`, in these tests.
+Playwright `1.38.0` remains the supported minimum despite newer maintained fixtures.
 
 ### Intentional dependency pins
 

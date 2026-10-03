@@ -76,7 +76,6 @@ test('UI slow step', async () => {
         'terminal.integrated.showLinkHover': false,
         'playwrightCodeLensRunner.configFiles': ['playwright.config.cjs'],
         'playwrightCodeLensRunner.codeLens.layout': 'compact',
-        'playwrightCodeLensRunner.run.backend': 'companion',
         'playwrightCodeLensRunner.executionDecorations.enabled': true,
         'playwrightCodeLensRunner.environment': { UI_SMOKE_MARKER: 'originating workspace', CLAUDECODE: '1' },
       };

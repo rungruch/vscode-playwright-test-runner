@@ -2,7 +2,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { defineConfig } from '@vscode/test-cli';
 
-const officialExtension = 'ms-playwright.playwright@1.1.19';
 // macOS IPC sockets cannot fit under a deeply nested CI checkout.
 const userDataDir = process.platform === 'darwin' ? mkdtempSync('/tmp/pw-vscode-') : undefined;
 if (userDataDir) {
@@ -10,8 +9,6 @@ if (userDataDir) {
 }
 
 const common = {
-  installExtensions: [officialExtension],
-  skipExtensionDependencies: true,
   launchArgs: userDataDir ? [`--user-data-dir=${userDataDir}`] : [],
   mocha: {
     ui: 'tdd',

@@ -2,8 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { expect, test } from '@playwright/test';
 
-test('CodeLens delegates through Microsoft once', async () => {
-  const marker = path.resolve(__dirname, '..', 'official-run-marker.txt');
+test('CodeLens companion run executes once', async () => {
+  const marker = path.resolve(__dirname, '..', 'companion-run-marker.txt');
   fs.appendFileSync(marker, 'run\n');
   expect(true).toBe(true);
 });

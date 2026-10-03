@@ -11,21 +11,20 @@ const DEFAULT_CODE_LENS_PATTERN = '**/*.{test,spec}.{js,jsx,ts,tsx,mjs,cjs,mts,c
 
 export type CodeLensLayout = 'full' | 'compact' | 'companion-only' | 'custom';
 export type CodeLensDensity = 'standard' | 'short' | 'icon-only';
-export type CodeLensAction = 'run' | 'debug' | 'inspect' | 'ui' | 'config' | 'cases' | 'more' | 'companionRun' | 'flake';
-export type RunBackend = 'companion' | 'official';
+export type CodeLensAction = 'run' | 'inspect' | 'ui' | 'config' | 'cases' | 'more' | 'companionRun' | 'flake';
 export type CompanionShowCliOutput = 'on-run' | 'on-failure' | 'never';
 export type InspectorBrowser = BrowserPreference;
 export { FlakeLabSizePreset };
 
 const ACTIONS_BY_KIND: Record<'file' | 'suite' | 'test', readonly CodeLensAction[]> = {
-  file: ['run', 'debug', 'ui', 'config', 'more', 'companionRun', 'flake'],
-  suite: ['run', 'debug', 'inspect', 'ui', 'more', 'companionRun', 'flake'],
-  test: ['run', 'debug', 'inspect', 'ui', 'cases', 'more', 'companionRun', 'flake'],
+  file: ['run', 'ui', 'config', 'more', 'companionRun', 'flake'],
+  suite: ['run', 'inspect', 'ui', 'more', 'companionRun', 'flake'],
+  test: ['run', 'inspect', 'ui', 'cases', 'more', 'companionRun', 'flake'],
 };
-const FULL_FILE_ACTIONS: readonly CodeLensAction[] = ['run', 'debug', 'ui', 'config', 'more'];
-const FULL_SUITE_ACTIONS: readonly CodeLensAction[] = ['run', 'debug', 'inspect', 'ui', 'more'];
-const FULL_TEST_ACTIONS: readonly CodeLensAction[] = ['run', 'debug', 'inspect', 'ui', 'cases', 'more'];
-const COMPACT_ACTIONS: readonly CodeLensAction[] = ['run', 'debug', 'more'];
+const FULL_FILE_ACTIONS: readonly CodeLensAction[] = ['run', 'ui', 'config', 'more'];
+const FULL_SUITE_ACTIONS: readonly CodeLensAction[] = ['run', 'inspect', 'ui', 'more'];
+const FULL_TEST_ACTIONS: readonly CodeLensAction[] = ['run', 'inspect', 'ui', 'cases', 'more'];
+const COMPACT_ACTIONS: readonly CodeLensAction[] = ['run', 'more'];
 const COMPANION_ONLY_FILE_ACTIONS: readonly CodeLensAction[] = ['run', 'ui', 'flake', 'config', 'more'];
 const COMPANION_ONLY_SUITE_ACTIONS: readonly CodeLensAction[] = ['run', 'inspect', 'ui', 'flake', 'more'];
 const COMPANION_ONLY_TEST_ACTIONS: readonly CodeLensAction[] = ['run', 'inspect', 'ui', 'flake', 'cases', 'more'];
@@ -90,10 +89,6 @@ export class Settings {
   get companionShowCliOutput(): CompanionShowCliOutput {
     const value = this.configuration().get<string>('companion.showCliOutput', 'on-run');
     return value === 'on-failure' || value === 'never' ? value : 'on-run';
-  }
-
-  get runBackend(): RunBackend {
-    return this.configuration().get<string>('run.backend', 'companion') === 'official' ? 'official' : 'companion';
   }
 
   get companionBrowser(): BrowserPreference {
@@ -239,7 +234,6 @@ export class Settings {
 
 function isCodeLensAction(value: string): value is CodeLensAction {
   return value === 'run'
-    || value === 'debug'
     || value === 'inspect'
     || value === 'ui'
     || value === 'config'

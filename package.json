@@ -1,8 +1,8 @@
 {
   "name": "playwright-codelens-runner",
   "displayName": "Playwright CodeLens Runner",
-  "description": "Playwright CodeLens actions with companion or official Run, official Debug, and scoped Inspector/UI commands",
-  "version": "4.8.0",
+  "description": "Playwright CodeLens actions with companion CLI runs and scoped Inspector/UI commands",
+  "version": "4.9.0",
   "publisher": "rungruch",
   "author": {
     "name": "rungruch"
@@ -35,9 +35,6 @@
   ],
   "extensionKind": [
     "workspace"
-  ],
-  "extensionDependencies": [
-    "ms-playwright.playwright"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -113,7 +110,7 @@
               "type": "string"
             },
             "default": [],
-            "markdownDescription": "Extra CLI options appended to companion Run, Flake Lab, Inspector, and Playwright UI runs. Native Run/Debug options are owned by the Microsoft Playwright extension (see https://playwright.dev/docs/test-cli).",
+            "markdownDescription": "Extra CLI options appended to companion Run, Flake Lab, Inspector, and Playwright UI runs.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.browser": {
@@ -159,20 +156,6 @@
             },
             "default": {},
             "markdownDescription": "Environment variables added to companion CLI discovery, Inspector, UI, report, trace, and codegen processes. Values support variable substitution.",
-            "scope": "resource"
-          },
-          "playwrightCodeLensRunner.run.backend": {
-            "type": "string",
-            "enum": [
-              "companion",
-              "official"
-            ],
-            "enumDescriptions": [
-              "Run with this extension's Playwright CLI runner and companion results.",
-              "Run with Playwright Test for VS Code and Microsoft Testing results."
-            ],
-            "default": "companion",
-            "markdownDescription": "Backend for Run actions in Test Explorer, CodeLens, More…, Command Palette, and the editor Run File button. Debug always uses the Microsoft Playwright extension.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.companion.showCliOutput": {
@@ -306,7 +289,7 @@
           "playwrightCodeLensRunner.sidebar.autoFocus": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Focus Microsoft Testing after native Run/Debug and the Playwright Test Explorer after companion actions.",
+            "markdownDescription": "Focus the Playwright Test Explorer after run actions.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.sidebar.runsEnabled": {
@@ -339,7 +322,7 @@
           "playwrightCodeLensRunner.codeLens.enabled": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Show Run, Debug, Inspect, and Playwright UI actions above test files, `test.describe` blocks, and tests.",
+            "markdownDescription": "Show Run, Inspect, and Playwright UI actions above test files, `test.describe` blocks, and tests.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.codeLens.pattern": {
@@ -358,8 +341,8 @@
             ],
             "enumDescriptions": [
               "Show the complete file, suite, and test action sets.",
-              "Show Run, Debug, and More… for every declaration.",
-              "Show Run, Inspect, UI, and Flake Lab without Debug. Run uses the selected run.backend.",
+              "Show Run and More… for every declaration.",
+              "Show Run, Inspect where available, UI, and Flake Lab.",
               "Use the fileActions, suiteActions, and testActions settings below."
             ],
             "default": "full",
@@ -374,9 +357,9 @@
               "icon-only"
             ],
             "enumDescriptions": [
-              "Show full descriptive labels: Run Test, Debug Test, Inspect Test, Playwright UI.",
-              "Show short verbs: Run, Debug, Inspect, UI, Flake Lab.",
-              "Show compact icons only: $(play), $(debug), $(eye), $(browser), $(beaker)."
+              "Show full descriptive labels: Run Test, Inspect Test, Playwright UI.",
+              "Show short verbs: Run, Inspect, UI, Flake Lab.",
+              "Show compact icons only: $(play), $(eye), $(browser), $(beaker)."
             ],
             "default": "standard",
             "markdownDescription": "Controls the verbosity and visual density of CodeLens action labels.",
@@ -407,7 +390,6 @@
               "type": "string",
               "enum": [
                 "run",
-                "debug",
                 "ui",
                 "config",
                 "more",
@@ -417,11 +399,10 @@
             },
             "default": [
               "run",
-              "debug",
               "ui",
               "config"
             ],
-            "markdownDescription": "Actions shown for a file when `codeLens.layout` is `custom`. `config` shows the companion CLI config selector; file Inspect is intentionally unavailable. Legacy `companionRun` is an alias for `run`; the backend setting controls execution.",
+            "markdownDescription": "Actions shown for a file when `codeLens.layout` is `custom`. `config` shows the companion CLI config selector; file Inspect is intentionally unavailable. Legacy `companionRun` is an alias for `run`.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.codeLens.suiteActions": {
@@ -431,7 +412,6 @@
               "type": "string",
               "enum": [
                 "run",
-                "debug",
                 "inspect",
                 "ui",
                 "more",
@@ -441,11 +421,10 @@
             },
             "default": [
               "run",
-              "debug",
               "inspect",
               "ui"
             ],
-            "markdownDescription": "Actions shown for a suite when `codeLens.layout` is `custom`. Legacy `companionRun` is an alias for `run`; the backend setting controls execution.",
+            "markdownDescription": "Actions shown for a suite when `codeLens.layout` is `custom`. Legacy `companionRun` is an alias for `run`.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.codeLens.testActions": {
@@ -455,7 +434,6 @@
               "type": "string",
               "enum": [
                 "run",
-                "debug",
                 "inspect",
                 "ui",
                 "cases",
@@ -466,12 +444,11 @@
             },
             "default": [
               "run",
-              "debug",
               "inspect",
               "ui",
               "cases"
             ],
-            "markdownDescription": "Actions shown for a test when `codeLens.layout` is `custom`. `cases` appears only for collapsed generated/data-driven cases. Legacy `companionRun` is an alias for `run`; the backend setting controls execution.",
+            "markdownDescription": "Actions shown for a test when `codeLens.layout` is `custom`. `cases` appears only for collapsed generated/data-driven cases. Legacy `companionRun` is an alias for `run`.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.discovery.watchPatterns": {
@@ -546,12 +523,6 @@
         "icon": "$(checklist)"
       },
       {
-        "command": "playwrightCodeLensRunner.openOfficialSettings",
-        "title": "Open Microsoft Playwright Settings",
-        "category": "Playwright",
-        "icon": "$(settings-gear)"
-      },
-      {
         "command": "playwrightCodeLensRunner.runTest",
         "title": "Run Test",
         "category": "Playwright"
@@ -559,16 +530,6 @@
       {
         "command": "playwrightCodeLensRunner.runFile",
         "title": "Run All Tests in File",
-        "category": "Playwright"
-      },
-      {
-        "command": "playwrightCodeLensRunner.debugTest",
-        "title": "Debug Test",
-        "category": "Playwright"
-      },
-      {
-        "command": "playwrightCodeLensRunner.debugFile",
-        "title": "Debug All Tests in File",
         "category": "Playwright"
       },
       {
@@ -581,11 +542,6 @@
         "title": "Open in Playwright UI",
         "category": "Playwright",
         "icon": "$(browser)"
-      },
-      {
-        "command": "playwrightCodeLensRunner.rerunLast",
-        "title": "Rerun Last Run",
-        "category": "Playwright"
       },
       {
         "command": "playwrightCodeLensRunner.showReport",
@@ -703,12 +659,6 @@
         "icon": "$(output)"
       },
       {
-        "command": "playwrightCodeLensRunner.openMicrosoftTesting",
-        "title": "Open Microsoft Playwright Testing",
-        "category": "Playwright",
-        "icon": "$(beaker)"
-      },
-      {
         "command": "playwrightCodeLensRunner.openArtifact",
         "title": "Open Playwright Artifact",
         "category": "Playwright",
@@ -809,24 +759,6 @@
         "title": "Run",
         "category": "Playwright",
         "icon": "$(play)"
-      },
-      {
-        "command": "playwrightCodeLensRunner.runExplorerDeclaration",
-        "title": "Run Declaration",
-        "category": "Playwright",
-        "icon": "$(play)"
-      },
-      {
-        "command": "playwrightCodeLensRunner.debugExplorerItem",
-        "title": "Debug",
-        "category": "Playwright",
-        "icon": "$(debug-alt)"
-      },
-      {
-        "command": "playwrightCodeLensRunner.debugExplorerDeclaration",
-        "title": "Debug Declaration",
-        "category": "Playwright",
-        "icon": "$(debug-alt)"
       }
     ],
     "viewsContainers": {
@@ -876,11 +808,6 @@
           "command": "playwrightCodeLensRunner.clearRuns",
           "when": "view == playwrightCodeLensRunner.testsView && config.playwrightCodeLensRunner.sidebar.runsEnabled",
           "group": "companion@2"
-        },
-        {
-          "command": "playwrightCodeLensRunner.openMicrosoftTesting",
-          "when": "view == playwrightCodeLensRunner.testsView && config.playwrightCodeLensRunner.sidebar.runsEnabled",
-          "group": "companion@3"
         },
         {
           "command": "playwrightCodeLensRunner.stopReportServer",
@@ -991,23 +918,8 @@
         },
         {
           "command": "playwrightCodeLensRunner.runExplorerItem",
-          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/ && !(viewItem =~ /\\.generated\\.official/)",
+          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/",
           "group": "inline@1"
-        },
-        {
-          "command": "playwrightCodeLensRunner.runExplorerDeclaration",
-          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/ && viewItem =~ /\\.generated\\.official/",
-          "group": "inline@1"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugExplorerItem",
-          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/ && !(viewItem =~ /\\.generated/)",
-          "group": "inline@2"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugExplorerDeclaration",
-          "when": "view == playwrightCodeLensRunner.testsView && viewItem =~ /playwrightExplorer\\.executable/ && viewItem =~ /\\.generated/",
-          "group": "inline@2"
         },
         {
           "command": "playwrightCodeLensRunner.retryExplorerDiscovery",
@@ -1039,18 +951,6 @@
           "when": "false"
         },
         {
-          "command": "playwrightCodeLensRunner.runExplorerDeclaration",
-          "when": "false"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugExplorerItem",
-          "when": "false"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugExplorerDeclaration",
-          "when": "false"
-        },
-        {
           "command": "playwrightCodeLensRunner.retryExplorerDiscovery",
           "when": "false"
         },
@@ -1064,11 +964,6 @@
           "command": "playwrightCodeLensRunner.runFile",
           "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == javascriptreact || resourceLangId == typescriptreact",
           "group": "playwright@1"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugFile",
-          "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == javascriptreact || resourceLangId == typescriptreact",
-          "group": "playwright@2"
         },
         {
           "command": "playwrightCodeLensRunner.openUi",
@@ -1091,11 +986,6 @@
           "command": "playwrightCodeLensRunner.runTest",
           "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == javascriptreact || resourceLangId == typescriptreact",
           "group": "playwright@1"
-        },
-        {
-          "command": "playwrightCodeLensRunner.debugTest",
-          "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == javascriptreact || resourceLangId == typescriptreact",
-          "group": "playwright@2"
         },
         {
           "command": "playwrightCodeLensRunner.inspectTest",

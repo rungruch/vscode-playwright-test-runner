@@ -1,5 +1,9 @@
 # Change Log
 
+## 4.9.0 - 2026-10-03
+
+- Remove the required Playwright Test for VS Code extension, its alternate Run backend, Microsoft Testing links, and delegated Debug actions. Run, Inspector, UI, and config selection continue through the companion Playwright CLI.
+
 ## 4.8.0 - 2026-10-03
 
 - Add real VS Code UI smoke coverage for CodeLens runs, report links, Problems diagnostics, live execution decorations, and snapshot updates, with Linux CI and failure artifacts.

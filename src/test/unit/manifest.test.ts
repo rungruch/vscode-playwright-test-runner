@@ -8,6 +8,7 @@ interface Manifest {
   version?: string;
   engines?: { vscode?: string; node?: string };
   activationEvents?: string[];
+  extensionDependencies?: string[];
   contributes?: {
     configuration?: Array<{
       properties?: Record<string, {
@@ -43,8 +44,8 @@ suite('extension manifest', () => {
     assert.strictEqual(manifest.displayName, 'Playwright CodeLens Runner');
   });
 
-  test('declares the 4.8.0 release and platform floors', () => {
-    assert.strictEqual(manifest.version, '4.8.0');
+  test('declares the 4.9.0 release and platform floors', () => {
+    assert.strictEqual(manifest.version, '4.9.0');
     assert.strictEqual(manifest.engines?.vscode, '^1.125.0');
     assert.strictEqual(manifest.engines?.node, '>=22.13.0');
   });
@@ -60,11 +61,9 @@ suite('extension manifest', () => {
     assert.deepStrictEqual(setting?.enum, ['config', 'chromium', 'firefox', 'webkit']);
   });
 
-  test('defaults Run to the resource-scoped companion backend', () => {
-    const setting = manifest.contributes?.configuration?.[0].properties?.['playwrightCodeLensRunner.run.backend'];
-    assert.strictEqual(setting?.default, 'companion');
-    assert.deepStrictEqual(setting?.enum, ['companion', 'official']);
-    assert.strictEqual(setting?.scope, 'resource');
+  test('does not require Microsoft Playwright Test for VS Code', () => {
+    assert.ok(!manifest.extensionDependencies?.includes('ms-playwright.playwright'));
+    assert.ok(!manifest.contributes?.commands?.some(({ command }) => command.includes('MicrosoftTesting')));
   });
 
   test('contributes validated full, compact, companion-only, and custom CodeLens settings', () => {
@@ -79,16 +78,16 @@ suite('extension manifest', () => {
 
     const expected = {
       fileActions: {
-        allowed: ['run', 'debug', 'ui', 'config', 'more', 'companionRun', 'flake'],
-        defaults: ['run', 'debug', 'ui', 'config'],
+        allowed: ['run', 'ui', 'config', 'more', 'companionRun', 'flake'],
+        defaults: ['run', 'ui', 'config'],
       },
       suiteActions: {
-        allowed: ['run', 'debug', 'inspect', 'ui', 'more', 'companionRun', 'flake'],
-        defaults: ['run', 'debug', 'inspect', 'ui'],
+        allowed: ['run', 'inspect', 'ui', 'more', 'companionRun', 'flake'],
+        defaults: ['run', 'inspect', 'ui'],
       },
       testActions: {
-        allowed: ['run', 'debug', 'inspect', 'ui', 'cases', 'more', 'companionRun', 'flake'],
-        defaults: ['run', 'debug', 'inspect', 'ui', 'cases'],
+        allowed: ['run', 'inspect', 'ui', 'cases', 'more', 'companionRun', 'flake'],
+        defaults: ['run', 'inspect', 'ui', 'cases'],
       },
     } as const;
     for (const [name, values] of Object.entries(expected)) {

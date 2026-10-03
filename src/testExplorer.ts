@@ -49,8 +49,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
       this.view,
       sidebar.onDidChangeRuns(() => this.refreshResults()),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration(`${SETTINGS_NAMESPACE}.run.backend`)
-          || event.affectsConfiguration(`${SETTINGS_NAMESPACE}.sidebar.runsEnabled`)) {
+        if (event.affectsConfiguration(`${SETTINGS_NAMESPACE}.sidebar.runsEnabled`)) {
           this.refreshResults();
         }
       }),
@@ -203,8 +202,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
         ? 'symbol-class' : element.skipped ? 'circle-slash' : 'beaker');
       const state = this.states.get(element.targetId);
       const executable = Boolean(this.selectionFor(element));
-      const official = element.selection && new Settings(vscode.Uri.parse(element.selection.uri)).runBackend === 'official';
-      item.contextValue = executable ? `playwrightExplorer.executable${element.sharedDeclaration ? '.generated' : ''}${official ? '.official' : ''}`
+      item.contextValue = executable ? `playwrightExplorer.executable${element.sharedDeclaration ? '.generated' : ''}`
         : 'playwrightExplorer.unavailable';
       if (state?.refreshing || state?.error) {
         item.description = 'Outdated';
@@ -227,7 +225,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
         tooltip.push('Skipped by Playwright configuration or test declaration.');
       }
       if (element.sharedDeclaration) {
-        tooltip.push('Companion Run selects this exact case. Microsoft Run Declaration and Debug Declaration select cases at this source declaration using Microsoft’s configured projects.');
+        tooltip.push('Run selects this exact case from the companion CLI.');
       }
       item.tooltip = tooltip.join('\n');
     }

@@ -4,9 +4,7 @@ import { DiscoveryService } from './discoveryService';
 import { RunTarget, targetLabel } from './runTarget';
 
 /**
- * Persisted multi-select project choice for companion CLI Inspector/UI runs.
- * Microsoft's enabled projects remain private and independently owned by the
- * official extension.
+ * Persisted multi-select project choice for companion CLI workflows.
  */
 export class ProjectPicker {
   constructor(

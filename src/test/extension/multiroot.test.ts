@@ -9,10 +9,6 @@ suite('multi-root workspace discovery', () => {
   let api: ExtensionApi;
 
   suiteSetup(async () => {
-    const official = vscode.extensions.getExtension('ms-playwright.playwright');
-    assert.ok(official, 'the required Microsoft Playwright extension is installed');
-    await official.activate();
-
     const extension = vscode.extensions.getExtension<ExtensionApi>('rungruch.playwright-codelens-runner');
     assert.ok(extension, 'extension is installed in the development host');
     api = await extension.activate();
@@ -21,32 +17,32 @@ suite('multi-root workspace discovery', () => {
     await api.discovery.refreshTargets();
   });
 
-  test('Run backend settings follow the selected workspace folder', async () => {
+  test('CLI config selection follows the selected workspace folder', async () => {
     const folders = vscode.workspace.workspaceFolders!;
     const configurations = folders.map((folder) => vscode.workspace.getConfiguration('playwrightCodeLensRunner', folder.uri));
-    const previous = configurations.map((config) => config.inspect('run.backend')?.workspaceFolderValue);
+    const previous = configurations.map((config) => config.inspect<string[]>('configFiles')?.workspaceFolderValue);
     const settingsUris = folders.map((folder) => vscode.Uri.joinPath(folder.uri, '.vscode', 'settings.json'));
     const settingsExisted = await Promise.all(settingsUris.map((uri) => vscode.workspace.fs.stat(uri).then(() => true, () => false)));
-    const originalRunUri = api.bridge.runUri;
-    const captured: string[] = [];
     try {
-      await configurations[0].update('run.backend', 'companion', vscode.ConfigurationTarget.WorkspaceFolder);
-      await configurations[1].update('run.backend', 'official', vscode.ConfigurationTarget.WorkspaceFolder);
+      await configurations[0].update('configFiles', ['configs/playwright.config.ts'], vscode.ConfigurationTarget.WorkspaceFolder);
+      await configurations[1].update('configFiles', ['playwright.config.ts'], vscode.ConfigurationTarget.WorkspaceFolder);
       const firstUri = vscode.Uri.joinPath(folders[0].uri, 'tests', 'root.spec.ts');
       const secondUri = vscode.Uri.joinPath(folders[1].uri, 'tests', 'app2.spec.ts');
-      assert.strictEqual(new Settings(firstUri).runBackend, 'companion');
-      assert.strictEqual(new Settings(secondUri).runBackend, 'official');
-      api.bridge.runUri = async (uri) => { captured.push(uri.toString()); };
-      await vscode.commands.executeCommand('playwrightCodeLensRunner.runFile', secondUri);
-      assert.deepStrictEqual(captured, [secondUri.toString()]);
+      assert.deepStrictEqual(new Settings(firstUri).configFiles, ['configs/playwright.config.ts']);
+      assert.deepStrictEqual(new Settings(secondUri).configFiles, ['playwright.config.ts']);
+      await api.discovery.refreshTargets();
+      const configs = api.discovery.currentTargets.map((target) => target.configFile ?? '');
+      assert.strictEqual(configs.length, 2);
+      assert.ok(configs.some((config) => config.endsWith(path.join('app1', 'configs', 'playwright.config.ts'))));
+      assert.ok(configs.some((config) => config.endsWith(path.join('app2', 'playwright.config.ts'))));
     } finally {
-      api.bridge.runUri = originalRunUri;
       for (let index = 0; index < configurations.length; index++) {
-        await configurations[index].update('run.backend', previous[index], vscode.ConfigurationTarget.WorkspaceFolder);
+        await configurations[index].update('configFiles', previous[index], vscode.ConfigurationTarget.WorkspaceFolder);
         if (!settingsExisted[index]) {
           await vscode.workspace.fs.delete(settingsUris[index]);
         }
       }
+      await api.discovery.refreshTargets();
     }
   });
 
