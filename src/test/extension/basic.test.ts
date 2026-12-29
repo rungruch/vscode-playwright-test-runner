@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import './runtime.test';
 import './executionUx.test';
 import './explorer.test';
+import './sidebarControls.test';
 import * as vscode from 'vscode';
 import { EditorTestSelection } from '../../core/editorSelections';
 import { Settings } from '../../settings';
@@ -45,6 +46,7 @@ suite('Playwright CodeLens Runner extension', () => {
       'playwrightCodeLensRunner.showDiscoveryDetails',
       'playwrightCodeLensRunner.retryDiscovery',
       'playwrightCodeLensRunner.selectConfig',
+      'playwrightCodeLensRunner.selectExplorerConfig',
       'playwrightCodeLensRunner.updateSnapshots',
       'playwrightCodeLensRunner.install',
       'playwrightCodeLensRunner.installBrowsers',
@@ -589,16 +591,15 @@ suite('Playwright CodeLens Runner extension', () => {
     const target = api.discovery.currentTargets[0] ?? (await api.discovery.refreshTargets())[0];
     assert.ok(target, 'fixture target is available');
     const internals = api.discovery as unknown as {
-      unsupported: Map<string, string>;
-      versions: Map<string, string>;
+      cache: { unsupported: Map<string, string>; versions: Map<string, string> };
     };
-    internals.versions.set(target.id, 'Version 1.37.0');
-    internals.unsupported.set(target.id, 'synthetic unsupported-version result');
+    internals.cache.versions.set(target.id, 'Version 1.37.0');
+    internals.cache.unsupported.set(target.id, 'synthetic unsupported-version result');
 
     const model = await api.discovery.discover(target, undefined, true);
     assert.ok(model, 'forced refresh recovered after the synthetic upgrade');
     assert.ok(!api.discovery.errorFor(target.id)?.includes('synthetic unsupported-version result'));
-    assert.ok(!internals.versions.get(target.id)?.includes('1.37.0'), 'the real CLI version replaced the cached unsupported version');
+    assert.ok(!internals.cache.versions.get(target.id)?.includes('1.37.0'), 'the real CLI version replaced the cached unsupported version');
   });
 
   test('serializes overlapping forced discoveries for one target', async () => {

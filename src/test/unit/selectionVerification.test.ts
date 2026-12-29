@@ -38,6 +38,18 @@ suite('selection verification', () => {
     assert.strictEqual(verifyEditorSelection({ ...selection, position: { line: 30, character: 0 } }, [selection, { ...selection, position: { line: 20, character: 0 } }]), undefined);
   });
 
+  test('matches generated subsets regardless of order while preserving title boundaries', () => {
+    const requested = { ...selection, titlePaths: [['one two', 'three'], ['case', '2']] };
+    const candidate = { ...selection, titlePaths: [['case', '2'], ['extra'], ['one two', 'three']] };
+    assert.strictEqual(verifyEditorSelection(requested, [candidate]), candidate);
+    const changed = { ...candidate, titlePaths: [['case', '2'], ['one', 'two three']] };
+    assert.strictEqual(verifyEditorSelection(requested, [changed]), undefined);
+    assert.strictEqual(verifyEditorSelection({ ...requested, titlePaths: [] }, [candidate]), undefined);
+    const moved = { ...candidate, position: { line: 9, character: 0 } };
+    assert.strictEqual(verifyEditorSelection(requested, [moved]), moved);
+    assert.strictEqual(verifyEditorSelection(requested, [moved, candidate]), candidate);
+  });
+
   test('preserves missing columns through discovery and verifies generated source cases', () => {
     const file = '/workspace/dynamic.spec.ts';
     const uri = `file://${file}`;

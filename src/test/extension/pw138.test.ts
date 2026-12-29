@@ -50,15 +50,46 @@ suite('Playwright 1.38 compatibility smoke', () => {
 
   test('automatically lists tests in Test Explorer on Playwright 1.38', async () => {
     await api.explorer.initialize();
-    const workspace = api.explorer.getChildren()[0];
-    assert.strictEqual(workspace.kind, 'workspace');
-    const config = api.explorer.getChildren(workspace)[0];
-    const folder = api.explorer.getChildren(config).find((node) => node.kind === 'folder' && node.label === 'tests');
+    assert.strictEqual(api.explorer.getChildren()[0].kind, 'workspace');
+    assert.strictEqual(api.controls.state.supportsSnapshots, false);
+    assert.strictEqual(api.controls.state.supportsSource, false);
+    const workspace = api.explorer.getChildren().find((node) => node.kind === 'workspace');
+    assert.ok(workspace);
+    const folder = api.explorer.getChildren(workspace).find((node) => node.kind === 'folder' && node.label === 'tests');
     assert.ok(folder);
     const file = api.explorer.getChildren(folder).find((node) => node.kind === 'file');
     assert.ok(file);
     const suite = api.explorer.getChildren(file)[0];
     const nodes = suite.kind === 'suite' ? api.explorer.getChildren(suite) : [suite];
     assert.deepStrictEqual(nodes.map((node) => node.label), ['adds numbers']);
+    assert.ok(nodes[0].kind === 'test' && !nodes[0].skipped);
+  });
+
+  test('executes headed, percentage worker, and retained-trace overrides on Playwright 1.38', async () => {
+    const settingsFile = vscode.Uri.joinPath(fixture.uri, '.vscode', 'settings.json');
+    const saved = await vscode.workspace.fs.readFile(settingsFile).then((bytes) => bytes, () => undefined);
+    const configuration = vscode.workspace.getConfiguration('playwrightCodeLensRunner', fixture.uri);
+    const values = { 'companion.headed': true, 'companion.workers': '50%', 'companion.openTraceOnFailure': true,
+      'companion.showCliOutput': 'never', 'sidebar.autoFocus': false };
+    const previous = Object.keys(values).map((key) => [key, configuration.inspect(key)?.workspaceFolderValue] as const);
+    try {
+      for (const [key, value] of Object.entries(values)) { await configuration.update(key, value, vscode.ConfigurationTarget.WorkspaceFolder); }
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.runFile', vscode.Uri.joinPath(fixture.uri, 'tests', 'example.spec.ts'));
+      const run = api.runner.latestRun;
+      assert.ok(run);
+      assert.strictEqual(run.status, 'passed');
+      assert.strictEqual(run.total, 1);
+      assert.ok(run.args.includes('--headed'));
+      assert.strictEqual(run.args[run.args.indexOf('--workers') + 1], '50%');
+      assert.strictEqual(run.args[run.args.indexOf('--trace') + 1], 'retain-on-failure');
+    } finally {
+      for (const [key, value] of previous) { await configuration.update(key, value, vscode.ConfigurationTarget.WorkspaceFolder); }
+      if (saved) { await vscode.workspace.fs.writeFile(settingsFile, saved); }
+      else {
+        await vscode.workspace.fs.delete(settingsFile);
+        const directory = vscode.Uri.joinPath(fixture.uri, '.vscode');
+        if (!(await vscode.workspace.fs.readDirectory(directory)).length) { await vscode.workspace.fs.delete(directory); }
+      }
+    }
   });
 });

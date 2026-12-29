@@ -4,6 +4,8 @@ import {
   buildInstallPlaywrightCommand,
 } from './core/installCommands';
 import { detectPackageManager } from './core/packageManager';
+import { RunTarget } from './runTarget';
+import { createCliTerminal } from './terminal';
 
 const chromiumItem: vscode.QuickPickItem = {
   label: 'Chromium',
@@ -51,8 +53,9 @@ function resolveWorkspaceFolder(target?: vscode.WorkspaceFolder | vscode.Uri): v
   return vscode.workspace.workspaceFolders?.[0];
 }
 
-export async function installBrowsers(target?: vscode.WorkspaceFolder | vscode.Uri): Promise<void> {
-  const folder = resolveWorkspaceFolder(target);
+export async function installBrowsers(target?: vscode.WorkspaceFolder | vscode.Uri | RunTarget): Promise<void> {
+  const cliTarget = target && 'cli' in target ? target : undefined;
+  const folder = cliTarget?.workspaceFolder ?? resolveWorkspaceFolder(target as vscode.WorkspaceFolder | vscode.Uri | undefined);
   if (!folder) {
     void vscode.window.showErrorMessage('Please open a workspace folder to install Playwright browsers.');
     return;
@@ -88,6 +91,10 @@ export async function installBrowsers(target?: vscode.WorkspaceFolder | vscode.U
   }
 
   const withDeps = picked.includes(installDepsItem);
+  if (cliTarget) {
+    createCliTerminal(cliTarget, 'Playwright Installation', ['install', ...browsers, ...(withDeps ? ['--with-deps'] : [])]).show();
+    return;
+  }
   const packageManager = detectPackageManager(folder.uri.fsPath);
   const command = buildInstallBrowsersCommand({
     packageManager,

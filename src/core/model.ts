@@ -66,7 +66,3 @@ export interface DiscoveredConfig {
   /** Errors with parsed/reported file and line locations. */
   structuredErrors?: DiscoveredError[];
 }
-
-export function isSkippedStatus(status: string | undefined): boolean {
-  return status === 'skipped';
-}

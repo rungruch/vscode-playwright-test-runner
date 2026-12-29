@@ -65,7 +65,7 @@ suite('discoveryParser', () => {
                   line: 10,
                   column: 3,
                   specs: [
-                    { title: 'deep test', id: 'spec-2', file: 'tests/login.spec.ts', line: 12, column: 5, tests: [{ projectName: 'chromium', status: 'skipped' }] },
+                    { title: 'deep test', id: 'spec-2', file: 'tests/login.spec.ts', line: 12, column: 5, tests: [{ projectName: 'chromium', expectedStatus: 'skipped' }] },
                   ],
                 },
               ],
@@ -96,6 +96,21 @@ suite('discoveryParser', () => {
     assert.strictEqual(deep.fullTitle, 'Login nested deep test');
     assert.strictEqual(deep.skipped, true);
     assert.deepStrictEqual(model.projects, ['chromium', 'firefox']);
+  });
+
+  test('reads declared skips across projects and canonicalizes reporter tags exactly once', () => {
+    const file = 'login.spec.ts';
+    const rows = [
+      [{ status: 'skipped', expectedStatus: 'passed', results: [] }],
+      [{ expectedStatus: 'skipped' }, { expectedStatus: 'passed' }],
+      [{ expectedStatus: 'skipped' }, { expectedStatus: 'skipped' }],
+      [], [{ status: 'skipped' }],
+    ];
+    const model = parseDiscoveryOutput(report({ suites: [{ title: file, file,
+      specs: rows.map((tests, i) => ({ title: String(i), file, line: i + 1, tests,
+        tags: ['suite', '@suite', 'test', '', null, '@', ' @smoke '] })) }] }), BASE);
+    assert.deepStrictEqual(model.files[0].tests.map((test) => test.skipped), [false, false, true, false, false]);
+    assert.deepStrictEqual(model.files[0].tests[0].tags, ['@suite', '@test', '@smoke']);
   });
 
   test('handles specs directly on the file suite (no describe)', () => {

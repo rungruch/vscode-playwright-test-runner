@@ -10,24 +10,19 @@ import { buildDiscoveryArguments } from './core/runArguments';
 import { parseDiscoveryOutput } from './core/discoveryParser';
 import { DiscoveredConfig } from './core/model';
 import { targetsForChangedPath } from './core/refreshRouting';
-import { ScopedTaskQueue } from './core/scopedTaskQueue';
+import { DiscoveryCache, DiscoveryDiagnostics, discoveryKey, modelContainsFile } from './core/discoveryCache';
+import { DiscoveryScheduler, runWithConcurrency } from './discoveryScheduler';
 import { isSupportedPlaywrightVersion } from './core/version';
-import { discoverRunTargets, isConfigFile, isInventoryTarget, isTestFile, PLAYWRIGHT_CONFIG_GLOB } from './configDiscovery';
-import { probeCliVersion, spawnCommand } from './executor';
+import { discoverRunTargets, isInventoryTarget } from './configDiscovery';
+import { DiscoveryWatchers } from './discoveryWatchers';
+import { spawnCommand } from './executor';
 import { RunTarget } from './runTarget';
-import { SETTINGS_NAMESPACE, Settings } from './settings';
+import { Settings } from './settings';
 
-const DISCOVERY_CONFIGURATION_KEYS = [
-  'configFiles',
-  'cli.executable',
-  'cli.arguments',
-  'workingDirectory',
-  'runOptions',
-  'environment',
-  'discovery.watchPatterns',
-] as const;
 const TEST_DISCOVERY_TIMEOUT_MS = 60_000;
 const CLI_PROBE_TIMEOUT_SECONDS = 15;
+
+export type { DiscoveryDiagnostics } from './core/discoveryCache';
 
 export interface TargetDiscovery {
   target: RunTarget;
@@ -38,55 +33,22 @@ export interface TargetDiscovery {
   invalidated?: boolean;
 }
 
-export interface DiscoveryDiagnostics {
-  targetId: string;
-  startedAt: number;
-  durationMs: number;
-  cwd: string;
-  configFile?: string;
-  cliVersion?: string;
-  projects: string[];
-  commandPreview: string;
-  scopeFile?: string;
-  error?: string;
-}
-
 /**
  * Owns Playwright CLI discovery: lazily runs `playwright test --list
  * --reporter=json` per config, caches the parsed tree, and refreshes when
  * test or config files are saved or changed externally.
  */
 export class DiscoveryService implements vscode.Disposable {
-  private readonly disposables: vscode.Disposable[] = [];
-  private readonly testWatcherDisposables: vscode.Disposable[] = [];
-  private readonly targetConfigWatcherDisposables: vscode.Disposable[] = [];
   private readonly emitter = new vscode.EventEmitter<TargetDiscovery>();
   private readonly targetsEmitter = new vscode.EventEmitter<readonly RunTarget[]>();
   private readonly output = vscode.window.createOutputChannel('Playwright CodeLens Runner');
   private readonly context: vscode.ExtensionContext;
   private targets: RunTarget[] = [];
   private targetRefresh: Promise<RunTarget[]> | undefined;
-  private readonly projectMetadata = new Map<string, string[]>();
-  private readonly fileAccess = new Map<string, true>();
-  private readonly cache = new Map<string, DiscoveredConfig>();
-  private readonly fileCache = new Map<string, DiscoveredConfig>();
-  /** Target-wide failures only: CLI resolution, version, or full discovery. */
-  private readonly errors = new Map<string, string>();
-  private readonly cliErrors = new Map<string, string>();
-  /** File-scoped discovery failures must not poison the complete target. */
-  private readonly fileErrors = new Map<string, string>();
-  private readonly unsupported = new Map<string, string>();
-  private readonly inflight = new Map<string, Promise<DiscoveredConfig | undefined>>();
-  private readonly fileInflight = new Map<string, Promise<DiscoveredConfig | undefined>>();
-  private readonly versions = new Map<string, string>();
-  private readonly versionInflight = new Map<string, Promise<{ output: string; ok: boolean; timedOut: boolean }>>();
-  private readonly forcedDiscoveries = new ScopedTaskQueue<DiscoveredConfig | undefined>();
-  private readonly diagnostics = new Map<string, DiscoveryDiagnostics>();
-  private readonly latestDiagnosticKeys = new Map<string, string>();
-  private readonly targetRevisions = new Map<string, number>();
-  private readonly targetCancellation = new Map<string, vscode.CancellationTokenSource>();
+  private readonly cache = new DiscoveryCache();
+  private readonly watchers: DiscoveryWatchers;
+  private readonly scheduler = new DiscoveryScheduler();
   private readonly retiredTargetIds = new Set<string>();
-  private readonly limiter = new AsyncLimiter(4);
   private readonly pendingRefreshes = new Map<string, { rescan: boolean; broad: boolean; targetIds: string[] }>();
   private readonly refreshWaiters = new Set<() => void>();
   private activeFileRefreshes = 0;
@@ -97,8 +59,6 @@ export class DiscoveryService implements vscode.Disposable {
   private inventorySubscribers = 0;
   private readonly pendingInventory = new Set<string>();
   private inventoryTimer: NodeJS.Timeout | undefined;
-  private readonly inventoryRoots = new Map<string, readonly string[]>();
-  private readonly inventoryWatchers = new Map<string, vscode.FileSystemWatcher>();
   private disposed = false;
 
   readonly onDidDiscover = this.emitter.event;
@@ -106,66 +66,18 @@ export class DiscoveryService implements vscode.Disposable {
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
-    const configWatcher = vscode.workspace.createFileSystemWatcher(PLAYWRIGHT_CONFIG_GLOB);
-    const packageWatcher = vscode.workspace.createFileSystemWatcher('**/{package.json,package-lock.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}');
-    const packageChanged = (uri: vscode.Uri) => {
-      if (!uri.fsPath.split(path.sep).some((part) => part === 'node_modules' || part === '.git')) {
-        this.scheduleRefresh(uri.fsPath, true, true);
-      }
-    };
-    this.disposables.push(
-      configWatcher,
-      packageWatcher,
-      packageWatcher.onDidCreate(packageChanged),
-      packageWatcher.onDidChange(packageChanged),
-      packageWatcher.onDidDelete(packageChanged),
-      vscode.workspace.onDidCloseTextDocument(() => {
-        for (const target of this.targets) {
-          this.trimFileCache(target.id);
-        }
-      }),
-      configWatcher.onDidCreate((uri) => this.scheduleRefresh(uri.fsPath, true)),
-      configWatcher.onDidChange((uri) => this.scheduleRefresh(uri.fsPath, true)),
-      configWatcher.onDidDelete((uri) => this.scheduleRefresh(uri.fsPath, true)),
-      vscode.workspace.onDidSaveTextDocument((doc) => {
-        if (doc.uri.scheme !== 'file') {
-          return;
-        }
-        const configChanged = isConfigFile(doc.uri.fsPath)
-          || this.targets.some((target) => target.configFile === doc.uri.fsPath);
-        const configuredTest = vscode.languages.match(
-          { scheme: 'file', pattern: new Settings(doc.uri).codeLensPattern },
-          doc,
-        ) > 0;
-        const folder = vscode.workspace.getWorkspaceFolder(doc.uri);
-        const dependencyChanged = folder && new Settings(doc.uri).discoveryWatchPatterns.some((pattern) =>
-          vscode.languages.match({ scheme: 'file', pattern: new vscode.RelativePattern(folder, pattern) }, doc) > 0);
-        if (configChanged) {
-          this.scheduleRefresh(doc.uri.fsPath, true, Boolean(dependencyChanged));
-        } else if (dependencyChanged) {
-          this.scheduleRefresh(doc.uri.fsPath, false, true);
-        } else if (isTestFile(doc.uri.fsPath) || configuredTest) {
-          this.scheduleRefresh(doc.uri.fsPath);
-        }
-      }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => {
-        this.rebuildTestWatchers();
+    this.watchers = new DiscoveryWatchers({
+      targets: () => this.targets,
+      subscribed: () => this.inventorySubscribers > 0,
+      refresh: (...args) => this.scheduleRefresh(...args),
+      reset: () => {
         this.invalidateAllTargets(true);
         this.queueRefreshAll();
-      }),
-      vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration(`${SETTINGS_NAMESPACE}.codeLens.pattern`)
-          || event.affectsConfiguration(`${SETTINGS_NAMESPACE}.discovery.watchPatterns`)) {
-          this.rebuildTestWatchers();
-        }
-        if (!DISCOVERY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(`${SETTINGS_NAMESPACE}.${key}`))) {
-          return;
-        }
-        this.invalidateAllTargets(true);
-        this.queueRefreshAll();
-      }),
-    );
-    this.rebuildTestWatchers();
+      },
+      closed: () => {
+        for (const target of this.targets) { this.trimFileCache(target.id); }
+      },
+    });
   }
 
   get currentTargets(): RunTarget[] {
@@ -189,7 +101,7 @@ export class DiscoveryService implements vscode.Disposable {
         this.pendingInventory.clear();
         clearTimeout(this.inventoryTimer);
         this.inventoryTimer = undefined;
-        this.rebuildInventoryWatchers();
+        this.watchers.rebuildInventoryWatchers();
       }
     });
   }
@@ -224,7 +136,7 @@ export class DiscoveryService implements vscode.Disposable {
         const revision = this.revisionFor(id);
         await this.discover(current);
         if (!this.disposed && this.revisionFor(id) === revision && this.targets.includes(current)) {
-          this.emitter.fire({ target: current, model: this.cache.get(id), error: this.errorFor(id) });
+          this.emitter.fire({ target: current, model: this.cache.inventories.get(id), error: this.errorFor(id) });
         }
       })).catch((error: unknown) => {
         this.output.appendLine(`Inventory refresh failed: ${errorMessage(error)}`);
@@ -232,56 +144,24 @@ export class DiscoveryService implements vscode.Disposable {
     }, 300);
   }
 
-  /** Covers reported test directories, including custom filenames and cross-root testDir. */
-  private rebuildInventoryWatchers(): void {
-    const roots = this.inventorySubscribers > 0 ? new Set([...this.inventoryRoots.values()].flat()) : new Set<string>();
-    for (const [root, watcher] of this.inventoryWatchers) {
-      if (!roots.has(root)) {
-        watcher.dispose();
-        this.inventoryWatchers.delete(root);
-      }
-    }
-    for (const root of roots) {
-      if (this.inventoryWatchers.has(root) || this.disposed) {
-        continue;
-      }
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'));
-      const changed = (uri: vscode.Uri, created: boolean) => {
-        if (path.relative(root, uri.fsPath).split(path.sep).some((part) =>
-          ['node_modules', '.git', 'out', 'dist', 'test-results', 'playwright-report', 'blob-report'].includes(part))) {
-          return;
-        }
-        const configChanged = isConfigFile(uri.fsPath) || this.targets.some((target) => target.configFile === uri.fsPath);
-        const owners = [...this.inventoryRoots].filter(([, directories]) => directories.includes(root)).map(([id]) => id);
-        this.scheduleRefresh(uri.fsPath, configChanged, created && !configChanged, owners);
-      };
-      watcher.onDidCreate((uri) => changed(uri, true));
-      watcher.onDidChange((uri) => changed(uri, false));
-      watcher.onDidDelete((uri) => changed(uri, false));
-      this.inventoryWatchers.set(root, watcher);
-    }
-  }
-
   cachedModel(targetId: string): DiscoveredConfig | undefined {
-    return this.cache.get(targetId);
+    return this.cache.inventories.get(targetId);
   }
 
   cachedModelForFile(targetId: string, scopeFile: string): DiscoveredConfig | undefined {
-    const key = discoveryKey(targetId, scopeFile);
-    this.touchFile(key);
-    return this.fileCache.get(key);
+    return this.cache.model(targetId, scopeFile);
   }
 
   knownProjects(targetId: string): string[] | undefined {
-    return this.projectMetadata.get(targetId);
+    return this.cache.projectMetadata.get(targetId);
   }
 
   versionFor(targetId: string): string | undefined {
-    return this.versions.get(targetId);
+    return this.cache.versions.get(targetId);
   }
 
   revisionFor(targetId: string): number {
-    return this.targetRevisions.get(targetId) ?? 0;
+    return this.scheduler.revisionFor(targetId);
   }
 
   /** A provisional editor owner; this never runs the workspace CLI. */
@@ -290,16 +170,12 @@ export class DiscoveryService implements vscode.Disposable {
     const ordered = this.rankTargetsForPath(targets, file);
     const stored = this.context.workspaceState.get<string>(configOwnerKey(file));
     return ordered.find((target) => target.id === stored)
-      ?? ordered.find((target) => modelContainsFile(this.cachedModelForFile(target.id, file) ?? this.cache.get(target.id), path.normalize(file)))
+      ?? ordered.find((target) => modelContainsFile(this.cachedModelForFile(target.id, file) ?? this.cache.inventories.get(target.id), path.normalize(file)))
       ?? ordered[0];
   }
 
   diagnosticsFor(targetId: string, scopeFile?: string): DiscoveryDiagnostics | undefined {
-    if (scopeFile) {
-      return this.diagnostics.get(discoveryKey(targetId, scopeFile));
-    }
-    return this.diagnostics.get(targetId)
-      ?? this.diagnostics.get(this.latestDiagnosticKeys.get(targetId) ?? '');
+    return this.cache.diagnosticsFor(targetId, scopeFile);
   }
 
   showDiagnostics(targetId: string, scopeFile?: string): void {
@@ -318,10 +194,7 @@ export class DiscoveryService implements vscode.Disposable {
   }
 
   errorFor(targetId: string, scopeFile?: string): string | undefined {
-    const targetError = this.cliErrors.get(targetId) ?? this.unsupported.get(targetId) ?? this.errors.get(targetId);
-    return scopeFile
-      ? this.fileErrors.get(discoveryKey(targetId, scopeFile)) ?? targetError
-      : targetError;
+    return this.cache.errorFor(targetId, scopeFile);
   }
 
   refreshTargets(): Promise<RunTarget[]> {
@@ -356,19 +229,13 @@ export class DiscoveryService implements vscode.Disposable {
       }
     }
     this.targets = nextTargets;
-    for (const id of this.inventoryRoots.keys()) {
-      if (!next.has(id)) {
-        this.inventoryRoots.delete(id);
-      }
-    }
-    this.rebuildInventoryWatchers();
+    this.watchers.updateTargets();
     this.targetsEmitter.fire(this.targets);
-    this.rebuildTargetConfigWatchers();
     for (const target of this.targets) {
       this.retiredTargetIds.delete(target.id);
     }
     for (const target of this.targets) {
-      this.emitter.fire({ target, model: this.cache.get(target.id), error: this.errorFor(target.id) });
+      this.emitter.fire({ target, model: this.cache.inventories.get(target.id), error: this.errorFor(target.id) });
       this.queueInventory(target.id);
     }
     return this.targets;
@@ -452,10 +319,10 @@ export class DiscoveryService implements vscode.Disposable {
 
     const normalizedFile = path.normalize(fsPath);
     const cachedOwners = orderedTargets.filter((target) => {
-      const scoped = this.fileCache.get(discoveryKey(target.id, fsPath));
+      const scoped = this.cache.files.get(discoveryKey(target.id, fsPath));
       return scoped
         ? modelContainsFile(scoped, normalizedFile)
-        : modelContainsFile(this.cache.get(target.id), normalizedFile);
+        : modelContainsFile(this.cache.inventories.get(target.id), normalizedFile);
     });
     const scanAll = options.forcePrompt || options.prompt === true;
     if (!scanAll && cachedOwners.length > 0) {
@@ -516,7 +383,7 @@ export class DiscoveryService implements vscode.Disposable {
     }
     this.emitter.fire({
       target: picked.target,
-      model: this.fileCache.get(discoveryKey(picked.target.id, fsPath)) ?? this.cache.get(picked.target.id),
+      model: this.cache.files.get(discoveryKey(picked.target.id, fsPath)) ?? this.cache.inventories.get(picked.target.id),
       error: this.errorFor(picked.target.id, fsPath),
       scopeFile: fsPath,
     });
@@ -608,70 +475,6 @@ export class DiscoveryService implements vscode.Disposable {
     }, 300);
   }
 
-  private rebuildTestWatchers(): void {
-    for (const disposable of this.testWatcherDisposables.splice(0)) {
-      disposable.dispose();
-    }
-    if (this.disposed) {
-      return;
-    }
-    for (const folder of vscode.workspace.workspaceFolders ?? []) {
-      for (const pattern of new Settings(folder.uri).discoveryWatchPatterns) {
-        const dependencyWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, pattern));
-        const dependencyChanged = (uri: vscode.Uri) => this.scheduleRefresh(uri.fsPath, false, true);
-        this.testWatcherDisposables.push(dependencyWatcher, dependencyWatcher.onDidCreate(dependencyChanged),
-          dependencyWatcher.onDidChange(dependencyChanged), dependencyWatcher.onDidDelete(dependencyChanged));
-      }
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(folder, new Settings(folder.uri).codeLensPattern),
-      );
-      const refresh = (uri: vscode.Uri, created: boolean) => {
-        const configChanged = isConfigFile(uri.fsPath)
-          || this.targets.some((target) => target.configFile === uri.fsPath);
-        this.scheduleRefresh(uri.fsPath, configChanged, created && !configChanged);
-      };
-      this.testWatcherDisposables.push(
-        watcher,
-        watcher.onDidCreate((uri) => refresh(uri, true)),
-        watcher.onDidChange((uri) => refresh(uri, false)),
-        watcher.onDidDelete((uri) => refresh(uri, false)),
-      );
-    }
-  }
-
-  private rebuildTargetConfigWatchers(): void {
-    for (const disposable of this.targetConfigWatcherDisposables.splice(0)) {
-      disposable.dispose();
-    }
-    if (this.disposed) {
-      return;
-    }
-    const watched = new Set<string>();
-    for (const target of this.targets) {
-      const coveredByConfigWatcher = target.configFile
-        && isConfigFile(target.configFile)
-        && (vscode.workspace.workspaceFolders ?? []).some((folder) => containsPath(folder.uri.fsPath, target.configFile ?? ''));
-      if (
-        !target.configFile
-        || coveredByConfigWatcher
-        || watched.has(target.configFile)
-      ) {
-        continue;
-      }
-      watched.add(target.configFile);
-      const watcher = vscode.workspace.createFileSystemWatcher(
-        new vscode.RelativePattern(path.dirname(target.configFile), path.basename(target.configFile)),
-      );
-      const refresh = (uri: vscode.Uri) => this.scheduleRefresh(uri.fsPath, true);
-      this.targetConfigWatcherDisposables.push(
-        watcher,
-        watcher.onDidCreate(refresh),
-        watcher.onDidChange(refresh),
-        watcher.onDidDelete(refresh),
-      );
-    }
-  }
-
   private async refreshForFiles(changes: { path: string; rescan: boolean; broad?: boolean; targetIds?: string[] }[]): Promise<void> {
     if (this.disposed) {
       return;
@@ -744,7 +547,7 @@ export class DiscoveryService implements vscode.Disposable {
     }
     if (force) {
       const scope = scopeFile ? path.normalize(scopeFile) : '<full>';
-      const forced = this.forcedDiscoveries.run(target.id, scope, async () => {
+      return this.scheduler.force(target.id, scope, callerToken, async () => {
         if (this.disposed || !this.isCurrentTarget(target)) {
           return undefined;
         }
@@ -754,38 +557,12 @@ export class DiscoveryService implements vscode.Disposable {
         this.invalidateTarget(target.id);
         return this.discoverScoped(target, scopeFile, undefined, false);
       });
-      return waitForCaller(forced, callerToken);
     }
-    const cache = scopeFile ? this.fileCache : this.cache;
-    const inflight = scopeFile ? this.fileInflight : this.inflight;
-    const key = discoveryKey(target.id, scopeFile);
-    if (!force) {
-      const cached = scopeFile ? this.cachedModelForFile(target.id, scopeFile) : cache.get(key);
-      if (cached) {
-        return cached;
-      }
-      if (this.cliErrors.has(target.id) || this.unsupported.has(target.id)) {
-        return undefined;
-      }
-      if (scopeFile ? this.fileErrors.has(key) : this.errors.has(target.id)) {
-        return undefined;
-      }
-    }
-    const existing = inflight.get(key);
-    if (existing) {
-      return waitForCaller(existing, callerToken);
-    }
-
-    const revision = this.targetRevisions.get(target.id) ?? 0;
-    const cancellation = this.cancellationForTarget(target.id);
-    const task = this.limiter.run(() => this.doDiscover(target, scopeFile, revision, cancellation.token), Boolean(scopeFile), cancellation.token);
-    const tracked = task.finally(() => {
-      if (inflight.get(key) === tracked) {
-        inflight.delete(key);
-      }
-    });
-    inflight.set(key, tracked);
-    return waitForCaller(tracked, callerToken);
+    const cached = this.cache.model(target.id, scopeFile);
+    if (cached) { return cached; }
+    if (this.cache.hasFailure(target.id, scopeFile)) { return undefined; }
+    return this.scheduler.schedule(target.id, scopeFile, callerToken,
+      (revision, token) => this.doDiscover(target, scopeFile, revision, token));
   }
 
   private async doDiscover(
@@ -803,12 +580,11 @@ export class DiscoveryService implements vscode.Disposable {
       cwd: target.cwd,
       files: scopeFile ? [scopeFile] : undefined,
     });
-    const key = discoveryKey(target.id, scopeFile);
-    let cliVersion = this.versions.get(target.id);
-    if (!this.unsupported.has(target.id)) {
+    let cliVersion = this.cache.versions.get(target.id);
+    if (!this.cache.unsupported.has(target.id)) {
       const probe = cliVersion
         ? { output: cliVersion, ok: true, timedOut: false }
-        : await this.probeVersion(target, token);
+        : await this.scheduler.probeVersion(target, token);
       if (!this.canCommit(target, revision, token)) {
         return undefined;
       }
@@ -822,23 +598,23 @@ export class DiscoveryService implements vscode.Disposable {
             target,
             `Playwright CLI not found for ${target.configDir}. Install @playwright/test locally or set playwrightCodeLensRunner.cli.executable. (tried: ${commandPreview(target, [])})`,
           );
-        this.cliErrors.set(target.id, message);
+        this.cache.cliErrors.set(target.id, message);
         this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, [], message);
         this.emitter.fire({ target, error: message, scopeFile });
         return undefined;
       }
       cliVersion = probe.output;
-      this.versions.set(target.id, cliVersion);
-      this.cliErrors.delete(target.id);
+      this.cache.versions.set(target.id, cliVersion);
+      this.cache.cliErrors.delete(target.id);
       if (!isSupportedPlaywrightVersion(probe.output)) {
         const message = this.sanitize(target, `Playwright Test >= 1.38 is required (detected: ${probe.output}).`);
-        this.unsupported.set(target.id, message);
+        this.cache.unsupported.set(target.id, message);
         this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, [], message);
         this.emitter.fire({ target, error: message, scopeFile });
         return undefined;
       }
     } else {
-      const message = this.unsupported.get(target.id);
+      const message = this.cache.unsupported.get(target.id);
       this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, [], message);
       this.emitter.fire({ target, error: message, scopeFile });
       return undefined;
@@ -863,11 +639,7 @@ export class DiscoveryService implements vscode.Disposable {
         target,
         `Playwright test discovery timed out after ${TEST_DISCOVERY_TIMEOUT_MS / 1000} seconds for ${scopeFile ?? target.configDir}.`,
       );
-      if (scopeFile) {
-        this.fileErrors.set(key, message);
-      } else {
-        this.errors.set(target.id, message);
-      }
+      this.cache.recordError(target.id, scopeFile, message);
       this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, [], message);
       this.emitter.fire({ target, error: message, scopeFile });
       return undefined;
@@ -881,56 +653,29 @@ export class DiscoveryService implements vscode.Disposable {
       && model.files.length === 0
       && isBenignNoTestsFailure(stderr, model.errors);
     if (!scopeFile) {
-      // Failed discovery can still report the directories needed to detect a
-      // repaired custom test. Keep prior roots if the failed report is partial.
-      const roots = new Set([model.rootDir, ...model.testDirs ?? [], ...model.files.map((file) => path.dirname(file.file))]);
-      if (!noTests && (result.exitCode !== 0 || model.errors.length > 0)) {
-        for (const root of this.inventoryRoots.get(target.id) ?? []) {
-          roots.add(root);
-        }
-      }
-      this.inventoryRoots.set(target.id, [...roots]);
-      this.rebuildInventoryWatchers();
+      this.watchers.updateInventory(target.id, model, !noTests && (result.exitCode !== 0 || model.errors.length > 0));
     }
     if (noTests) {
       // Empty configs and file ownership misses are successful inventories.
       model.errors = [];
-      this.projectMetadata.set(target.id, model.projects);
-      if (scopeFile) {
-        this.fileCache.set(key, model);
-        this.fileErrors.delete(key);
-      } else {
-        this.cache.set(target.id, model);
-        this.errors.delete(target.id);
-      }
+      this.cache.store(target.id, scopeFile, model);
       this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, model.projects, undefined);
       this.emitter.fire({ target, model, scopeFile });
       return model;
     }
     if (result.exitCode !== 0 && model.files.length === 0) {
       const message = this.sanitize(target, model.errors.join('\n') || stderr.trim() || `Playwright discovery failed (exit code ${result.exitCode}).`);
-      if (scopeFile) {
-        this.fileErrors.set(key, message);
-      } else {
-        this.errors.set(target.id, message);
-      }
+      this.cache.recordError(target.id, scopeFile, message);
       this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, model.projects, message);
       // Diagnostics still need the reporter's error locations when no tests load.
       model.errors = model.errors.map((error) => this.sanitize(target, error));
       this.emitter.fire({ target, model, error: message, scopeFile });
       return undefined;
     }
-    this.projectMetadata.set(target.id, model.projects);
     const modelErrors = model.errors.map((error) => this.sanitize(target, error));
     model.errors = modelErrors;
     const modelError = modelErrors.join('\n') || undefined;
-    if (scopeFile) {
-      this.fileCache.set(key, model);
-      updateError(this.fileErrors, key, modelError);
-    } else {
-      this.cache.set(target.id, model);
-      updateError(this.errors, target.id, modelError);
-    }
+    this.cache.store(target.id, scopeFile, model, modelError);
     this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, model.projects, modelError);
     this.emitter.fire({ target, model, error: modelError, scopeFile });
     return model;
@@ -946,8 +691,8 @@ export class DiscoveryService implements vscode.Disposable {
   }
 
   private cachedRootDirFor(target: RunTarget, fsPath: string): string | undefined {
-    return this.fileCache.get(discoveryKey(target.id, fsPath))?.rootDir
-      ?? this.cache.get(target.id)?.rootDir;
+    return this.cache.files.get(discoveryKey(target.id, fsPath))?.rootDir
+      ?? this.cache.inventories.get(target.id)?.rootDir;
   }
 
   private knownOwnersForFile(fsPath: string): RunTarget[] {
@@ -958,30 +703,13 @@ export class DiscoveryService implements vscode.Disposable {
       if (target.id === stored) {
         selected.set(target.id, target);
       }
-      const scoped = this.fileCache.get(discoveryKey(target.id, normalized));
-      const complete = this.cache.get(target.id);
+      const scoped = this.cache.files.get(discoveryKey(target.id, normalized));
+      const complete = this.cache.inventories.get(target.id);
       if (scoped ? modelContainsFile(scoped, normalized) : modelContainsFile(complete, normalized)) {
         selected.set(target.id, target);
       }
     }
     return [...selected.values()];
-  }
-
-  private probeVersion(
-    target: RunTarget,
-    token: vscode.CancellationToken,
-  ): Promise<{ output: string; ok: boolean; timedOut: boolean }> {
-    const existing = this.versionInflight.get(target.id);
-    if (existing) {
-      return existing;
-    }
-    const probe = probeCliVersion(target.cli, target.cwd, target.env, token).finally(() => {
-      if (this.versionInflight.get(target.id) === probe) {
-        this.versionInflight.delete(target.id);
-      }
-    });
-    this.versionInflight.set(target.id, probe);
-    return probe;
   }
 
   private isCurrentTarget(target: RunTarget): boolean {
@@ -998,65 +726,16 @@ export class DiscoveryService implements vscode.Disposable {
   private canCommit(target: RunTarget, revision: number, token: vscode.CancellationToken): boolean {
     return !this.disposed
       && !token.isCancellationRequested
-      && (this.targetRevisions.get(target.id) ?? 0) === revision
+      && this.revisionFor(target.id) === revision
       && this.isCurrentTarget(target);
-  }
-
-  private cancellationForTarget(targetId: string): vscode.CancellationTokenSource {
-    let source = this.targetCancellation.get(targetId);
-    if (!source) {
-      source = new vscode.CancellationTokenSource();
-      this.targetCancellation.set(targetId, source);
-    }
-    return source;
   }
 
   private invalidateTarget(targetId: string, retire = false, clearCli = true): void {
     if (retire) {
       this.retiredTargetIds.add(targetId);
     }
-    this.targetRevisions.set(targetId, (this.targetRevisions.get(targetId) ?? 0) + 1);
-    const cancellation = this.targetCancellation.get(targetId);
-    cancellation?.cancel();
-    cancellation?.dispose();
-    this.targetCancellation.delete(targetId);
-
-    for (const key of this.fileAccess.keys()) {
-      if (targetIdFromDiscoveryKey(key) === targetId) {
-        this.fileAccess.delete(key);
-      }
-    }
-    this.cache.delete(targetId);
-    this.errors.delete(targetId);
-    if (clearCli) {
-      this.cliErrors.delete(targetId);
-      this.unsupported.delete(targetId);
-      this.versions.delete(targetId);
-      this.projectMetadata.delete(targetId);
-    }
-    this.versionInflight.delete(targetId);
-    this.latestDiagnosticKeys.delete(targetId);
-    this.inflight.delete(targetId);
-    for (const key of [...this.fileCache.keys()]) {
-      if (targetIdFromDiscoveryKey(key) === targetId) {
-        this.fileCache.delete(key);
-      }
-    }
-    for (const key of [...this.fileErrors.keys()]) {
-      if (targetIdFromDiscoveryKey(key) === targetId) {
-        this.fileErrors.delete(key);
-      }
-    }
-    for (const key of [...this.fileInflight.keys()]) {
-      if (targetIdFromDiscoveryKey(key) === targetId) {
-        this.fileInflight.delete(key);
-      }
-    }
-    for (const key of [...this.diagnostics.keys()]) {
-      if (targetIdFromDiscoveryKey(key) === targetId) {
-        this.diagnostics.delete(key);
-      }
-    }
+    this.scheduler.invalidate(targetId);
+    this.cache.invalidate(targetId, clearCli);
     const target = this.targets.find((candidate) => candidate.id === targetId);
     if (target) {
       this.emitter.fire({ target, invalidated: true });
@@ -1075,28 +754,15 @@ export class DiscoveryService implements vscode.Disposable {
     }
     const ids = new Set<string>([
       ...this.targets.map((target) => target.id),
-      ...this.cache.keys(),
-      ...this.errors.keys(),
-      ...this.cliErrors.keys(),
-      ...this.unsupported.keys(),
-      ...this.versions.keys(),
-      ...this.versionInflight.keys(),
-      ...this.latestDiagnosticKeys.keys(),
-      ...this.targetCancellation.keys(),
-      ...this.inflight.keys(),
-      ...[...this.fileCache.keys()].map(targetIdFromDiscoveryKey),
-      ...[...this.fileErrors.keys()].map(targetIdFromDiscoveryKey),
-      ...[...this.fileInflight.keys()].map(targetIdFromDiscoveryKey),
-      ...[...this.diagnostics.keys()].map(targetIdFromDiscoveryKey),
+      ...this.cache.targetIds(),
+      ...this.scheduler.activeTargets,
     ]);
     for (const id of ids) {
       this.invalidateTarget(id, clearTargets);
     }
     if (clearTargets) {
       this.targets = [];
-      for (const disposable of this.targetConfigWatcherDisposables.splice(0)) {
-        disposable.dispose();
-      }
+      this.watchers.updateTargets();
     }
   }
 
@@ -1108,11 +774,6 @@ export class DiscoveryService implements vscode.Disposable {
     clearTimeout(this.inventoryTimer);
     this.inventoryTimer = undefined;
     this.pendingInventory.clear();
-    for (const watcher of this.inventoryWatchers.values()) {
-      watcher.dispose();
-    }
-    this.inventoryWatchers.clear();
-    this.inventoryRoots.clear();
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;
@@ -1120,16 +781,8 @@ export class DiscoveryService implements vscode.Disposable {
     this.pendingRefreshes.clear();
     this.resolveRefreshWaiters();
     this.invalidateAllTargets(true);
-    this.limiter.dispose();
-    for (const disposable of this.testWatcherDisposables.splice(0)) {
-      disposable.dispose();
-    }
-    for (const disposable of this.targetConfigWatcherDisposables.splice(0)) {
-      disposable.dispose();
-    }
-    for (const d of this.disposables) {
-      d.dispose();
-    }
+    this.scheduler.dispose();
+    this.watchers.dispose();
     this.output.dispose();
     this.emitter.dispose();
     this.targetsEmitter.dispose();
@@ -1157,14 +810,9 @@ export class DiscoveryService implements vscode.Disposable {
       scopeFile: sanitize(scopeFile),
       error: sanitize(error),
     };
-    const key = discoveryKey(target.id, scopeFile);
-    this.diagnostics.set(key, diagnostic);
-    this.latestDiagnosticKeys.set(target.id, key);
+    this.cache.record(target.id, scopeFile, diagnostic);
     this.appendDiagnostic(diagnostic);
-    if (scopeFile) {
-      this.touchFile(key);
-      this.trimFileCache(target.id);
-    }
+    if (scopeFile) { this.trimFileCache(target.id); }
   }
 
   private isTestDocument(document: vscode.TextDocument): boolean {
@@ -1173,24 +821,8 @@ export class DiscoveryService implements vscode.Disposable {
     ) > 0;
   }
 
-  private touchFile(key: string): void {
-    if (this.fileCache.has(key) || this.fileErrors.has(key) || this.diagnostics.has(key)) {
-      this.fileAccess.delete(key);
-      this.fileAccess.set(key, true);
-    }
-  }
-
   private trimFileCache(targetId: string): void {
-    const open = new Set(vscode.workspace.textDocuments.map((document) => path.normalize(document.uri.fsPath)));
-    const inactive = [...this.fileAccess.keys()].filter((key) => (
-      targetIdFromDiscoveryKey(key) === targetId && !open.has(key.slice(key.indexOf('\0') + 1))
-    ));
-    for (const key of inactive.slice(0, Math.max(0, inactive.length - 128))) {
-      this.fileAccess.delete(key);
-      this.fileCache.delete(key);
-      this.fileErrors.delete(key);
-      this.diagnostics.delete(key);
-    }
+    this.cache.trim(targetId, new Set(vscode.workspace.textDocuments.map((document) => path.normalize(document.uri.fsPath))));
   }
 
   private appendDiagnostic(diagnostic: DiscoveryDiagnostics): void {
@@ -1217,52 +849,8 @@ export class DiscoveryService implements vscode.Disposable {
   }
 }
 
-async function runWithConcurrency<T>(items: readonly T[], limit: number, task: (item: T) => Promise<unknown>): Promise<void> {
-  let index = 0;
-  const worker = async (): Promise<void> => {
-    while (index < items.length) {
-      const current = items[index++];
-      if (current !== undefined) {
-        await task(current);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
-}
-
 function configOwnerKey(fsPath: string): string {
   return `playwrightCodeLensRunner.configOwner:${path.normalize(fsPath)}`;
-}
-
-function discoveryKey(targetId: string, scopeFile?: string): string {
-  return scopeFile ? `${targetId}\0${path.normalize(scopeFile)}` : targetId;
-}
-
-function targetIdFromDiscoveryKey(key: string): string {
-  const separator = key.indexOf('\0');
-  return separator === -1 ? key : key.slice(0, separator);
-}
-
-const modelFiles = new WeakMap<DiscoveredConfig, Set<string>>();
-
-function modelContainsFile(model: DiscoveredConfig | undefined, normalizedFile: string): boolean {
-  if (!model) {
-    return false;
-  }
-  let files = modelFiles.get(model);
-  if (!files) {
-    files = new Set(model.files.map((file) => path.normalize(file.file)));
-    modelFiles.set(model, files);
-  }
-  return files.has(normalizedFile);
-}
-
-function updateError(map: Map<string, string>, key: string, error: string | undefined): void {
-  if (error) {
-    map.set(key, error);
-  } else {
-    map.delete(key);
-  }
 }
 
 function targetFingerprint(target: RunTarget): string {
@@ -1341,100 +929,4 @@ function shellQuote(argument: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function waitForCaller<T>(task: Promise<T>, token?: vscode.CancellationToken): Promise<T | undefined> {
-  if (!token) {
-    return task;
-  }
-  if (token.isCancellationRequested) {
-    return Promise.resolve(undefined);
-  }
-  return new Promise<T | undefined>((resolve, reject) => {
-    let settled = false;
-    const cancellation = token.onCancellationRequested(() => {
-      if (!settled) {
-        settled = true;
-        resolve(undefined);
-      }
-    });
-    void task.then(
-      (value) => {
-        if (!settled) {
-          settled = true;
-          resolve(value);
-        }
-      },
-      (error: unknown) => {
-        if (!settled) {
-          settled = true;
-          reject(error);
-        }
-      },
-    ).finally(() => cancellation.dispose());
-  });
-}
-
-class AsyncLimiter {
-  private active = 0;
-  private readonly queue: Array<{
-    task: () => Promise<unknown>;
-    priority: boolean;
-    cancellation?: vscode.Disposable;
-    resolve: (value: unknown) => void;
-    reject: (reason: unknown) => void;
-  }> = [];
-  private disposed = false;
-
-  constructor(private readonly limit: number) {}
-
-  run<T>(task: () => Promise<T>, priority = false, token?: vscode.CancellationToken): Promise<T | undefined> {
-    if (this.disposed || token?.isCancellationRequested) {
-      return Promise.resolve(undefined);
-    }
-    return new Promise<T | undefined>((resolve, reject) => {
-      const entry: (typeof this.queue)[number] = {
-        task,
-        priority,
-        resolve: (value) => resolve(value as T | undefined),
-        reject,
-      };
-      entry.cancellation = token?.onCancellationRequested(() => {
-        const index = this.queue.indexOf(entry);
-        if (index >= 0) {
-          this.queue.splice(index, 1);
-          entry.cancellation?.dispose();
-          resolve(undefined);
-        }
-      });
-      this.queue.push(entry);
-      this.pump();
-    });
-  }
-
-  private pump(): void {
-    while (!this.disposed && this.active < this.limit && this.queue.length > 0) {
-      const priorityIndex = this.queue.findIndex((entry) => entry.priority);
-      const [entry] = this.queue.splice(priorityIndex < 0 ? 0 : priorityIndex, 1);
-      if (!entry) {
-        return;
-      }
-      entry.cancellation?.dispose();
-      this.active++;
-      void entry.task()
-        .then(entry.resolve, entry.reject)
-        .finally(() => {
-          this.active--;
-          this.pump();
-        });
-    }
-  }
-
-  dispose(): void {
-    this.disposed = true;
-    for (const entry of this.queue.splice(0)) {
-      entry.cancellation?.dispose();
-      entry.resolve(undefined);
-    }
-  }
 }

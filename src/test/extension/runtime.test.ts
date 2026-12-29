@@ -348,11 +348,11 @@ suite('responsive editor and concurrent companion runs', () => {
     const target = fakeTarget(directory);
     const discovery = new DiscoveryService({ workspaceState: { get: () => undefined, update: async () => undefined } } as unknown as vscode.ExtensionContext);
     const internals = discovery as unknown as {
-      fileCache: Map<string, unknown>;
+      cache: { files: Map<string, unknown> };
       recordDiagnostics(target: RunTarget, startedAt: number, version: string, args: string[], file: string, projects: string[], error: undefined): void;
     };
     const add = (file: string) => {
-      internals.fileCache.set(`${target.id}\0${file}`, { id: target.id, files: [] });
+      internals.cache.files.set(`${target.id}\0${file}`, { id: target.id, files: [] });
       internals.recordDiagnostics(target, Date.now(), 'Version 1.62.1', [], file, [], undefined);
     };
     try {
@@ -360,7 +360,7 @@ suite('responsive editor and concurrent companion runs', () => {
       for (let index = 0; index < 128; index++) { add(path.join(directory, `${index}.spec.ts`)); }
       discovery.cachedModelForFile(target.id, path.join(directory, '0.spec.ts'));
       add(path.join(directory, 'new.spec.ts'));
-      assert.strictEqual(internals.fileCache.size, 129);
+      assert.strictEqual(internals.cache.files.size, 129);
       assert.ok(discovery.cachedModelForFile(target.id, pinned));
       assert.ok(discovery.cachedModelForFile(target.id, path.join(directory, '0.spec.ts')));
       assert.strictEqual(discovery.cachedModelForFile(target.id, path.join(directory, '1.spec.ts')), undefined);

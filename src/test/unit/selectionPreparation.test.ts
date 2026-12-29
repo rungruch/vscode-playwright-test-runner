@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import { parseTestFileAst } from '../../core/astParser';
 import { editorSelectionsForFile } from '../../core/editorSelections';
+import { initialTestsForSelection } from '../../core/initialTests';
 import { prepareSelection } from '../../core/selectionPreparation';
 
 suite('companion selection preparation', () => {
@@ -23,7 +24,18 @@ suite('companion selection preparation', () => {
     assert.strictEqual(result.error, undefined);
     if (!result.error && 'selection' in result) {
       assert.strictEqual(result.selection.discoverySource, 'cli');
+      assert.strictEqual(result.model, model);
+      assert.deepStrictEqual(initialTestsForSelection(result.candidates, result.selection)?.map((test) => test.title), ['example']);
     }
+  });
+
+  test('seeds exact cases and generated suites from the verified title paths', () => {
+    const paths = [['one', 'case'], ['two', 'case'], ['other', 'test']];
+    const generated = { ...requested, titlePaths: paths };
+    const titles = (selection: typeof generated) => initialTestsForSelection([generated], selection)?.map((test) => test.titlePath);
+    assert.deepStrictEqual(titles({ ...generated, titlePaths: [paths[1]] }), [paths[1]]);
+    assert.deepStrictEqual(titles({ ...generated, kind: 'suite', titlePaths: [['one'], ['two']] }), paths.slice(0, 2));
+    assert.deepStrictEqual(titles({ ...generated, kind: 'file' }), paths);
   });
 
   test('does not discover when saving fails or the clicked document version is stale', async () => {

@@ -1,5 +1,13 @@
 # Change Log
 
+## 5.0.0 - 2026-12-30
+
+- Add **Browse Tests** with a remembered config selection and search by title, path, phrase, or tag across workspace roots.
+- Add per-folder **Run Settings** for headed runs, workers, snapshot updates, and opening traces on failure. Respect custom CLI overrides and open traces from the originating run.
+- Keep file actions scoped to the exact test file and reject stale Explorer selections before running or updating snapshots.
+- Correct discovery of tags and skipped tests across Playwright projects.
+- Speed up initial Explorer results, search, generated-case verification, and failed reruns by sharing discovery and indexing work.
+
 ## 4.9.0 - 2026-10-03
 
 - Remove the required Playwright Test for VS Code extension, its alternate Run backend, Microsoft Testing links, and delegated Debug actions. Run, Inspector, UI, and config selection continue through the companion Playwright CLI.

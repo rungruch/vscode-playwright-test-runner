@@ -113,7 +113,7 @@ export class CompanionCliRunner implements vscode.Disposable {
     if (this.disposed) {
       throw new Error('Companion runner has been disposed.');
     }
-    const settings = new Settings(target.configFile ? vscode.Uri.file(target.configFile) : undefined);
+    const settings = new Settings(target.workspaceFolder.uri);
     const startedAt = request.startedAt ?? Date.now();
     const id = `${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
     const initialTests = request.initialTests ?? [];

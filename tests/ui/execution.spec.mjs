@@ -28,9 +28,12 @@ test('opens a report from actual read-only output after switching terminals', as
   await page.keyboard.down(modifier);
   let offset = 20;
   const hoverCommand = async () => {
-    const bounds = await line.boundingBox();
+    const screen = await page.locator('.terminal-wrapper.active .xterm-screen').boundingBox();
+    const rows = page.locator('.terminal-wrapper.active .xterm-accessibility-tree [role="listitem"]');
+    const row = await rows.evaluateAll(items => items.findIndex(item => item.textContent.includes('npm exec -- playwright show-report "report with spaces"')));
     offset = offset === 20 ? 25 : 20;
-    await page.mouse.move(bounds.x + offset, bounds.y + bounds.height / 2);
+    // The accessibility overlay can be offset from the canvas on newer hosts.
+    await page.mouse.move(screen.x + offset, screen.y + (row + 0.5) * screen.height / await rows.count());
     return page.locator('.terminal-wrapper.active .xterm-screen').getAttribute('class');
   };
   await expect.poll(hoverCommand).toMatch(/xterm-cursor-pointer/);

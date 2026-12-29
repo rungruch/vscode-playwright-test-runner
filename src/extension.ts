@@ -12,6 +12,7 @@ import { ExecutionDecorationsManager } from './executionDecorations';
 import { PlaywrightSidebar } from './sidebar';
 import { registerTerminalLinkProvider } from './terminalLinkProvider';
 import { PlaywrightTestExplorer } from './testExplorer';
+import { SidebarControls } from './sidebarControls';
 
 export interface ExtensionApi {
   discovery: DiscoveryService;
@@ -20,6 +21,7 @@ export interface ExtensionApi {
   artifacts: ArtifactService;
   explorer: PlaywrightTestExplorer;
   diagnostics: PlaywrightDiagnosticsManager;
+  controls: SidebarControls;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<ExtensionApi | undefined> {
@@ -36,7 +38,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
   const sessions = new InteractiveSessionManager();
   const reportSession = new ReportSessionManager();
   const sidebar = new PlaywrightSidebar(context, runner, artifacts, sessions, reportSession);
-  const explorer = new PlaywrightTestExplorer(discovery, runner, sidebar);
+  const explorer = new PlaywrightTestExplorer(context, discovery, runner, sidebar);
+  const controls = new SidebarControls(context, explorer, discovery);
   const diagnostics = new PlaywrightDiagnosticsManager();
   const terminalLinks = registerTerminalLinkProvider(reportSession);
 
@@ -44,12 +47,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     diagnostics.updateFromDiscovery(e.target, e.model, e.error, e.scopeFile);
   });
 
-  context.subscriptions.push(explorer, discovery, runner, executionDecorations, artifacts, sessions, reportSession, diagnostics, terminalLinks);
+  context.subscriptions.push(controls, explorer, discovery, runner, executionDecorations, artifacts, sessions, reportSession, diagnostics, terminalLinks);
   registerCommands({ context, discovery, projects, runner, artifacts, sessions, reportSession, sidebar, explorer });
   registerCodeLensSupport(context, discovery, runner);
 
   void explorer.initialize();
-  return { discovery, projects, runner, artifacts, explorer, diagnostics };
+  return { discovery, projects, runner, artifacts, explorer, diagnostics, controls };
 }
 
 export function deactivate(): void {

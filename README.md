@@ -10,13 +10,34 @@ Playwright CodeLens Runner discovers Playwright configs in the workspace and run
 
 ## Test Explorer
 
-Open the **Playwright** Activity Bar icon to see **Test Explorer** with live run results, a **Run History & Sessions** group, and a separate Artifacts view. Tests load automatically across all Playwright configs and workspace roots, without opening their source files. Under each config, expand folders to browse the project's directory structure, then files, nested suites, and individual tests. Files show their filenames; folders follow paths relative to the workspace root. Folders and files share alphabetical order. Click a file, suite, or test to open its source; use its inline **Run** action to execute it.
+Open the **Playwright** Activity Bar icon to see **Browse Tests**, the native **Test Explorer**, **Run Settings**, and **Playwright Artifacts**. The **Config** dropdown in Browse Tests sits above the workspace folder. Select a config there, or use **Playwright: Select Test Explorer Config** in the Command Palette; the selected config's folders, files, nested suites, and tests appear directly under the workspace folder. The first config is selected initially, and your choice is remembered for the workspace. Choose **All configs** to browse every config grouped under its workspace root. If a selected config is removed, the explorer selects the first remaining config.
 
-Discovery uses Playwright itself, including custom test patterns and loop-generated cases. Project names, tags, and skipped status appear in tooltips. All discovered projects are listed independently of the projects selected for execution. Configless projects are scanned when a Playwright Test dependency is declared or locally installed, or when a custom CLI is configured.
+Tests load automatically across all Playwright configs and workspace roots, without opening their source files. Switching the explorer config uses the existing inventory and keeps run results and history. This browsing choice is separate from the **CLI Config** selection for editor actions; explorer Run actions use the config that owns the clicked test. Files show their filenames; folders follow paths relative to the workspace root. Folders and files share alphabetical order. Click a file, suite, or test to open its source; use its inline **Run** action to execute it.
+
+Discovery uses Playwright itself, including custom test patterns and loop-generated cases. Project names, tags, and skipped status appear in tooltips. A test is marked skipped during discovery only when every reported project declares it skipped. All discovered projects are listed independently of the projects selected for execution. Configless projects are scanned when a Playwright Test dependency is declared or locally installed, or when a custom CLI is configured.
 
 **Run** uses the companion CLI and shows results directly on tests in **Test Explorer**. Each generated case is listed separately, and Run selects the exact case. Inspector and Playwright UI actions use the active CLI config and selected CLI projects.
 
-Saved edits, file creation/deletion, config changes, and configured fixture/data watch patterns refresh the inventory automatically. The previous tree remains visible while refreshing; outdated entries cannot run until discovery succeeds. Failures show **Retry Discovery** and **Discovery Details** under the affected config. Use the view's **Refresh** and **Collapse All** controls, or **Playwright: Open Test Explorer** from Command Palette. Navigation remains available on retained rows after discovery failures.
+Saved edits, file creation/deletion, config changes, and configured fixture/data watch patterns refresh the inventory automatically. The previous tree remains visible while refreshing; outdated entries cannot run until discovery succeeds. Failures show **Retry Discovery** and **Discovery Details** under the workspace folder for the selected config, or under the affected config in **All configs**. Use the view's **Refresh** and **Collapse All** controls, or **Playwright: Open Test Explorer** from Command Palette. Navigation remains available on retained rows after discovery failures.
+
+Search in **Browse Tests** matches test and parent suite titles and workspace-relative file paths. Combine terms with AND, use quoted phrases, `@tag`, `!text`, and `!@tag`; tags match complete names. The count shows matching / total tests for the selected config. Search uses the existing inventory after a short debounce, expands matching paths, and keeps recovery actions and run history available. Clearing the search restores normal browsing. Search text lasts for the window session and clears after a full reload. File and suite Run actions include their complete scope, including tests hidden by search.
+
+**Run Settings** saves controls to the displayed workspace folder. With **All configs** in a multi-root workspace, choose the folder whose settings you want to edit; each run reads its own folder's settings. Changes apply to the next normal CodeLens/explorer run or failed rerun, including every rerun batch. Inspector keeps one worker, and Playwright UI and Flake Lab retain their mode settings.
+
+| Control | Setting | Default |
+| --- | --- | --- |
+| Show browser | `companion.headed` | Off; uses configured behavior |
+| Workers | `companion.workers` | `config`; also accepts positive integers and percentages such as `50%` |
+| Open trace after failure | `companion.openTraceOnFailure` | Off |
+| Update snapshots | `updateSnapshots` | `config`; explicit modes require Playwright 1.50+ |
+| Advanced → Update method | `updateSourceMethod` | `config`; Patch, 3-way, and Overwrite require Playwright 1.50+ |
+| Flake Lab → Workers | `flakeLab.workers` | `1`, independent of regular runs |
+
+All settings use the `playwrightCodeLensRunner` namespace. Custom `runOptions` flags take precedence over quick controls and are indicated in the panel with a link to Settings. Invalid worker input is rejected inline. Unsupported snapshot choices stay disabled until the installed Playwright version is known.
+
+Automatic trace opening requires managed result capture (`sidebar.runsEnabled`). When enabled, normal runs record `retain-on-failure` traces and open at most one existing trace recorded in that completed run, preferring failed tests, then flaky tests. Retry, project, repetition, and rerun-batch attachments are retained. Cancelled runs, restored history, and missing attachments do not open another globally discovered trace. Manual artifact actions remain available.
+
+**Maintenance** provides **Refresh Tests** for the selected config (or the full inventory in All configs), **Install Browsers** using the chosen config's resolved CLI, directory, and environment, and **Discovery Details**. In All configs, the latter two ask for a target without changing the browsing selection. Configured setup runs through Playwright's normal lifecycle; manual global setup/teardown and setup reuse are deferred.
 
 ## CodeLens at a glance
 
@@ -249,9 +270,9 @@ npm run typecheck      # TypeScript 7
 npm run typecheck:ts6  # TypeScript 6 parity (temporary)
 npm run lint           # ESLint, zero warnings allowed
 npm run check:unused   # Knip
-npm run test:reporter  # Reporter compatibility against supported Playwright fixtures
+npm run test:reporter  # Reporter compatibility and exact file scope on both Playwright fixtures
 npm run test:ui        # Real VS Code UI smoke tests (after test:fixture)
-npm run benchmark:core # Warmed median timings for 250, 1,000, and 2,000 tests
+npm run benchmark:core # Measure run tracking, verification, failed reruns and Explorer search
 npm run benchmark:explorer # Compare live result projection against its frozen baseline
 npm test
 npm run package
@@ -264,7 +285,7 @@ The UI smoke suite launches VS Code 1.125.1 with a fresh temporary workspace and
 
 Push a `v`-prefixed tag matching the `package.json` version (for example, `v4.0.0`). The release workflow runs the test suite, builds the VSIX, and attaches it to a GitHub Release with generated release notes.
 
-The core benchmark is separate from unit-test gates. It measures reporter planning, all test-status lookups (including index construction), final-report reconciliation, and generated cases sharing one source declaration using three warmup runs and seven measured runs. Compare results on the same machine; real workspace discovery also depends on Playwright and test configuration.
+The core benchmark is separate from unit-test gates. It measures reporter planning, all test-status lookups (including index construction), final-report reconciliation, and construction and verification of generated cases sharing one source declaration. It also measures failed-test selection in one file and Explorer search across inventories of up to 30,000 tests. Each median uses three warmups and seven measured runs. Compare results on the same machine; real workspace discovery also depends on Playwright and test configuration.
 
 The [Test Explorer benchmark](benchmarks/explorer-results.md) compares the current result projector against a frozen copy of its previous implementation, with 1,000, 10,000, and 30,000 tests. It measures cold projection, changing live snapshots, narrow reruns, replacement inventories, and empty history. Every snapshot's complete result map must match the baseline. To capture medians, p95 timings, raw samples, and machine details, run `npm run benchmark:explorer -- --output benchmarks/explorer-results.json`.
 

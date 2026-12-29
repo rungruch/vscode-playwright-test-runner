@@ -2,28 +2,22 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { ArtifactService } from './artifactService';
 import { CompanionCliRunner } from './companionRunner';
-import { ArtifactRecord, CompanionFailure, CompanionRunSummary, CompanionTestItem, UiProfile } from './core/companionTypes';
+import { ArtifactRecord, CompanionFailure, CompanionTestItem, UiProfile } from './core/companionTypes';
+import { initialTestsForSelection } from './core/initialTests';
 import { ForcedBrowser, resolveBrowserPreference } from './core/inspectorBrowser';
-import { dispatchManagedRun } from './core/managedRunDispatch';
-import { EditorTestSelection, editorSelectionsForFile } from './core/editorSelections';
+import { EditorTestSelection } from './core/editorSelections';
 import {
   buildChangedUiArguments,
-  buildCompanionTestArguments,
   buildDebugArguments,
   buildFlakeLabArguments,
   buildLastFailedUiArguments,
   buildTagArguments,
   buildUiArguments,
-  fullTitleFilter,
   UiArgumentOptions,
 } from './core/runArguments';
 import { cliSelectionForEditor } from './core/selectionArguments';
-import { prepareSelection } from './core/selectionPreparation';
-import { legacyTitle } from './core/testIdentity';
-import { groupFailedReruns } from './core/failedReruns';
-import { createCliTerminal } from './terminal';
 import { quoteForTerminal } from './core/terminalQuote';
-import { supportsFailOnFlakyTests, supportsSnapshotUpdateModes } from './core/version';
+import { supportsFailOnFlakyTests } from './core/version';
 import { DiscoveryService } from './discoveryService';
 import { probeCliVersion } from './executor';
 import { InteractiveSessionManager } from './interactiveSessions';
@@ -34,6 +28,12 @@ import { Settings } from './settings';
 import { PlaywrightSidebar } from './sidebar';
 import { installBrowsers, installPlaywright } from './installer';
 import { ExplorerElement, PlaywrightTestExplorer } from './testExplorer';
+import { rerunFailed } from './rerunFailed';
+import { executeRun, focusCompanionFor, focusCompanionView, regularRunArguments, runInTerminal, settingsFor } from './runExecution';
+import {
+  currentTargets, fileSelectionForUri, isEditorSelection, isUri, prepareCompanionSelection,
+  selectionAtCursor, selectionStillCurrent, targetForFile,
+} from './runPreparation';
 
 export interface CommandDeps {
   context: vscode.ExtensionContext;
@@ -58,11 +58,12 @@ export function registerCommands(deps: CommandDeps): void {
   });
   register('playwrightCodeLensRunner.openTestExplorer', () => vscode.commands.executeCommand('playwrightCodeLensRunner.testsView.focus'));
   register('playwrightCodeLensRunner.refreshTestExplorer', () => deps.explorer.refresh());
+  register('playwrightCodeLensRunner.selectExplorerConfig', () => deps.explorer.pickConfig());
   register('playwrightCodeLensRunner.retryExplorerDiscovery', (element?: ExplorerElement) => (
-    element && 'targetId' in element ? deps.explorer.refresh(element.targetId) : undefined
+    element && 'targetId' in element && element.targetId ? deps.explorer.refresh(element.targetId) : undefined
   ));
   register('playwrightCodeLensRunner.explorerDiscoveryDetails', (element?: ExplorerElement) => {
-    if (element && 'targetId' in element) {
+    if (element && 'targetId' in element && element.targetId) {
       deps.discovery.showDiagnostics(element.targetId);
     }
   });
@@ -95,7 +96,7 @@ export function registerCommands(deps: CommandDeps): void {
   register('playwrightCodeLensRunner.openLastFailedUi', (selection?: EditorTestSelection) => lastFailedUiCommand(deps, selection));
   register('playwrightCodeLensRunner.tagActions', (selection?: EditorTestSelection) => tagActionsCommand(deps, selection));
   register('playwrightCodeLensRunner.openRunsView', () => deps.explorer.showHistory());
-  register('playwrightCodeLensRunner.rerunFailedCli', (arg?: unknown) => rerunFailedCommand(deps, arg));
+  register('playwrightCodeLensRunner.rerunFailedCli', (arg?: unknown) => rerunFailed(deps, runIdFromArg(arg)));
   register('playwrightCodeLensRunner.openArtifactCenter', () => artifactCenterCommand(deps));
   register('playwrightCodeLensRunner.openLatestReport', () => openLatestReportCommand(deps));
   register('playwrightCodeLensRunner.openLatestTrace', () => openLatestTraceCommand(deps));
@@ -134,12 +135,7 @@ async function executeExplorerItem(deps: CommandDeps, element: ExplorerElement |
     return;
   }
   try {
-    const prepared = await prepareCompanionSelection(deps, requested);
-    if (!prepared || !selectionStillCurrent(deps, prepared.target, prepared.selection)) {
-      return;
-    }
-    const selection = prepared.selection;
-    await runCommand(deps, selection, selection.kind === 'file' ? 'file' : 'test');
+    await companionRunCommand(deps, requested);
   } catch (error) {
     void vscode.window.showErrorMessage(`Could not prepare the selected Playwright test: ${errorMessage(error)}`);
   }
@@ -424,7 +420,7 @@ async function flakeLabCommand(
     browser = resolved.browser;
   }
   const repeatEach = options?.repeatEach ?? settings.resolvedFlakeLabRepeatEach(options?.size);
-  const initialTests = await initialTestsForSelection(deps, target, selection);
+  const initialTests = initialTestsForSelection(prepared.candidates, selection);
   const selectedCount = initialTests
     ? initialTests.filter((t) => t.status === 'pending').length
     : (selection.kind === 'test' ? 1 : 0);
@@ -454,35 +450,8 @@ async function flakeLabCommand(
   if (!selectionStillCurrent(deps, target, selection)) {
     return;
   }
-  await dispatchManagedRun({
-    runsEnabled: settings.sidebarRunsEnabled,
-    runInTerminal: () => runInTerminal(target, `Playwright Flake Lab: ${path.basename(selection.file)}`, args),
-    runManaged: async () => {
-      void focusCompanionFor(target);
-      return vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `Playwright Flake Lab: ${path.basename(selection.file)}`,
-          cancellable: true,
-        },
-        async (_progress, token) => deps.runner.run(target, {
-          kind: 'flake-lab',
-          targetId: target.id,
-          cwd: target.cwd,
-          configFile: target.configFile,
-          args,
-          env: target.env,
-          selection: runSelection,
-          projects,
-          initialTests,
-          repeatEach,
-        }, token),
-      );
-    },
-    afterManaged: async () => {
-      await deps.sidebar.refreshArtifacts(await currentTargets(deps));
-      await focusCompanionFor(target);
-    },
+  await executeRun(deps, target, `Playwright Flake Lab: ${path.basename(selection.file)}`, {
+    kind: 'flake-lab', args, selection: runSelection, projects, initialTests, repeatEach,
   });
 }
 
@@ -581,19 +550,23 @@ function testSelectionFromTreeArg(arg: unknown): EditorTestSelection | undefined
 
 async function companionRunCommand(
   deps: CommandDeps,
-  arg: EditorTestSelection | vscode.Uri | unknown,
+  arg: unknown,
   options?: { updateSnapshots?: boolean },
 ): Promise<void> {
-  const fromExplorer = arg && typeof arg === 'object' && !('position' in arg)
-    ? deps.explorer.selectionFor(arg as ExplorerElement)
-    : undefined;
-  let selection = isEditorSelection(arg)
-    ? arg
-    : isUri(arg)
-      ? await fileSelectionForUri(deps, arg)
-      : fromExplorer ?? testSelectionFromTreeArg(arg) ?? await selectionAtCursor(deps);
+  // Only palette invocations without an explicit target may use the cursor.
+  let selection: EditorTestSelection | undefined;
+  if (arg === undefined) {
+    selection = await selectionAtCursor(deps);
+  } else if (isEditorSelection(arg)) {
+    selection = arg;
+  } else if (isUri(arg)) {
+    selection = await fileSelectionForUri(deps, arg);
+  } else if (arg && typeof arg === 'object') {
+    selection = deps.explorer.selectionFor(arg as ExplorerElement) ?? testSelectionFromTreeArg(arg);
+  }
   if (!selection) {
-    void vscode.window.showInformationMessage('Open a Playwright test file first.');
+    void vscode.window.showInformationMessage(arg === undefined ? 'Open a Playwright test file first.'
+      : 'This test selection changed or is unavailable. Choose the current action again.');
     return;
   }
   const prepared = await prepareCompanionSelection(deps, selection);
@@ -617,60 +590,11 @@ async function companionRunCommand(
     browser = resolved.browser;
   }
   const runSelection = cliSelectionForEditor(selection);
-  const settingUpdateSnapshots = vscode.workspace
-    .getConfiguration('playwrightCodeLensRunner')
-    .get<'config' | 'all' | 'changed' | 'missing' | 'none'>('updateSnapshots', 'config');
-  const updateSnapshots = options?.updateSnapshots
-    ? true
-    : settingUpdateSnapshots;
-  if (typeof updateSnapshots === 'string' && updateSnapshots !== 'config'
-    && !supportsSnapshotUpdateModes(deps.discovery.versionFor(target.id) ?? '')) {
-    void vscode.window.showErrorMessage('Snapshot mode overrides require Playwright 1.50 or newer. Use the "config" setting with updateSnapshots in your Playwright config, or use the Update Snapshots action.');
-    return;
-  }
-
-  const args = [
-    ...buildCompanionTestArguments(runSelection, {
-      configFile: target.configFile,
-      cwd: target.cwd,
-      projects,
-      browser,
-      updateSnapshots,
-    }),
-    ...target.runOptions,
-  ];
-  const initialTests = await initialTestsForSelection(deps, target, selection);
-  if (!selectionStillCurrent(deps, target, selection)) {
-    return;
-  }
-  await dispatchManagedRun({
-    runsEnabled: settingsFor(target).sidebarRunsEnabled,
-    runInTerminal: () => runInTerminal(target, `Playwright Companion Run: ${path.basename(selection.file)}`, args),
-    runManaged: async () => {
-      void focusCompanionFor(target);
-      return vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `Playwright Companion Run: ${path.basename(selection.file)}`,
-          cancellable: true,
-        },
-        async (_progress, token) => deps.runner.run(target, {
-          kind: 'companion-run',
-          targetId: target.id,
-          cwd: target.cwd,
-          configFile: target.configFile,
-          args,
-          env: target.env,
-          selection: runSelection,
-          projects,
-          initialTests,
-        }, token),
-      );
-    },
-    afterManaged: async () => {
-      await deps.sidebar.refreshArtifacts(await currentTargets(deps));
-      await focusCompanionFor(target);
-    },
+  const argsFor = regularRunArguments(deps, target, projects, browser, options?.updateSnapshots);
+  if (!argsFor || !selectionStillCurrent(deps, target, selection)) { return; }
+  await executeRun(deps, target, `Playwright Companion Run: ${path.basename(selection.file)}`, {
+    kind: 'companion-run', args: argsFor(runSelection), selection: runSelection, projects,
+    initialTests: initialTestsForSelection(prepared.candidates, selection),
   });
 }
 
@@ -783,161 +707,6 @@ async function openUiProfileCommand(deps: CommandDeps, selection: EditorTestSele
     args,
   );
   await focusCompanionFor(scope.target);
-}
-
-async function rerunFailedCommand(deps: CommandDeps, arg?: unknown): Promise<void> {
-  const id = runIdFromArg(arg);
-  const latest = id ? deps.runner.runs.find((run) => run.id === id) : deps.runner.latestRun;
-  if (!latest || latest.failures.length === 0) {
-    void vscode.window.showInformationMessage('No failed companion CLI tests are available to rerun.');
-    return;
-  }
-  const target = await targetById(deps, latest.targetId);
-  if (!target) {
-    void vscode.window.showErrorMessage('The Playwright config for the last companion run is no longer available.');
-    return;
-  }
-  const selectedFiles = failedSelection(latest).files;
-  const savedFiles: string[] = [];
-  for (const file of selectedFiles) {
-    const document = vscode.workspace.textDocuments.find((document) => document.uri.fsPath === file);
-    if (document?.isDirty) {
-      if (!(await document.save())) {
-        void vscode.window.showInformationMessage('Save the selected failed test files before rerunning.');
-        return;
-      }
-      savedFiles.push(file);
-    }
-  }
-  await deps.discovery.refreshSavedFiles(savedFiles);
-  const verifiedFailures: CompanionFailure[] = [];
-  const preparedSelections: EditorTestSelection[] = [];
-  const rerunDeclarations: EditorTestSelection[] = [];
-  const indexedFiles = new Set<string>();
-  let missing = 0;
-  const unique = new Map(latest.failures.map((failure) => [JSON.stringify([failure.file, failure.line, failure.column, failure.titlePath ?? failure.title]), failure]));
-  for (const failure of unique.values()) {
-    if (!failure.file) {
-      verifiedFailures.push(failure);
-      continue;
-    }
-    try {
-      await vscode.workspace.fs.stat(vscode.Uri.file(failure.file));
-    } catch (error) {
-      if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') {
-        missing++;
-        continue;
-      }
-      void vscode.window.showErrorMessage(`Could not read failed test file: ${String(error)}`);
-      return;
-    }
-    const titlePath = failure.titlePath ?? legacyTitle(failure.title).split(' › ');
-    const requested: EditorTestSelection = {
-      kind: 'test', targetId: target.id, file: failure.file, uri: vscode.Uri.file(failure.file).toString(),
-      position: { line: Math.max(0, (failure.line ?? 1) - 1), character: Math.max(0, (failure.column ?? 1) - 1) },
-      titlePath, titlePaths: [titlePath],
-    };
-    const prepared = await prepareSelection(requested, {
-      openDocument: () => vscode.workspace.openTextDocument(vscode.Uri.parse(requested.uri)),
-      afterSave: () => deps.discovery.refreshSavedFiles([requested.file]),
-      resolveTarget: async () => target,
-      discover: async (target) => {
-        const model = await deps.discovery.discoverForFile(target, requested.file);
-        if (model && !indexedFiles.has(requested.file)) {
-          indexedFiles.add(requested.file);
-          rerunDeclarations.push(...editorSelectionsForFile(model, requested.file, requested.uri));
-        }
-        return model;
-      },
-      revision: (target) => deps.discovery.revisionFor(target.id),
-    });
-    if (prepared.error !== undefined) {
-      if (prepared.reason === 'missing') {
-        missing++;
-        continue;
-      }
-      void vscode.window.showInformationMessage(prepared.error);
-      return;
-    }
-    preparedSelections.push(prepared.selection);
-    verifiedFailures.push({ ...failure, titlePath: prepared.selection.titlePath,
-      line: prepared.selection.position.line + 1, column: prepared.selection.position.character + 1 });
-  }
-  if (verifiedFailures.length === 0) {
-    void vscode.window.showInformationMessage('No previously failed tests remain available to rerun.');
-    return;
-  }
-  if (missing > 0) {
-    void vscode.window.showInformationMessage(`Skipped ${missing} previously failed test(s) whose file or declaration is no longer available.`);
-  }
-  const rootDir = deps.discovery.cachedModelForFile(target.id, verifiedFailures.find((failure) => failure.file)?.file ?? '')?.rootDir
-    ?? deps.discovery.cachedModel(target.id)?.rootDir ?? target.configDir;
-  const selection = failedSelection({ ...latest, failures: verifiedFailures }, rootDir);
-  const projects = latest.projects.length > 0 ? latest.projects : await deps.projects.getProjects(target);
-  const args = [
-    ...buildCompanionTestArguments(selection, {
-      configFile: target.configFile,
-      cwd: target.cwd,
-      projects,
-    }),
-    ...target.runOptions,
-  ];
-  const initialTests = verifiedFailures.map((f) => ({
-    id: `${f.file ?? ''}:${f.line ?? 1}:${f.title}`,
-    title: f.title,
-    file: f.file,
-    line: f.line,
-    column: f.column,
-    titlePath: f.titlePath,
-    status: 'pending' as const,
-  }));
-  const { groups, ambiguous } = groupFailedReruns(verifiedFailures, rerunDeclarations);
-  if (ambiguous) {
-    void vscode.window.showInformationMessage(`Cannot isolate failed generated case "${ambiguous.title}": another case has the same flattened title and source location. Run the declaration or narrow its title in the test source.`);
-    return;
-  }
-  const testForFailure = new Map(verifiedFailures.map((failure, index) => [failure, initialTests[index]]));
-  const batches = groups.map((failures) => {
-    const selection = failedSelection({ ...latest, failures }, rootDir);
-    return { selection, args: [...buildCompanionTestArguments(selection, { configFile: target.configFile,
-      cwd: target.cwd, projects }), ...target.runOptions],
-      initialTests: failures.map(failure => testForFailure.get(failure)!) };
-  });
-  if (preparedSelections.some((selection) => !selectionStillCurrent(deps, target, selection))) {
-    return;
-  }
-  await dispatchManagedRun({
-    runsEnabled: settingsFor(target).sidebarRunsEnabled,
-    runInTerminal: () => {
-      for (const batch of batches) { runInTerminal(target, 'Playwright Rerun Failed', batch.args); }
-    },
-    runManaged: async () => {
-      void focusCompanionFor(target);
-      return vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: 'Playwright: rerun failed companion tests',
-          cancellable: true,
-        },
-        async (_progress, token) => deps.runner.run(target, {
-          kind: 'rerun-failed',
-          targetId: target.id,
-          cwd: target.cwd,
-          configFile: target.configFile,
-          args,
-          env: target.env,
-          selection,
-          projects,
-          initialTests,
-          batches,
-        }, token),
-      );
-    },
-    afterManaged: async () => {
-      await deps.sidebar.refreshArtifacts(await currentTargets(deps));
-      await focusCompanionFor(target);
-    },
-  });
 }
 
 async function artifactCenterCommand(deps: CommandDeps): Promise<void> {
@@ -1117,10 +886,6 @@ function isLoopbackProfile(profile: UiProfile): boolean {
   return host === 'localhost' || host === '::1' || host === '[::1]' || host === '127.0.0.1' || host.startsWith('127.');
 }
 
-function settingsFor(target: RunTarget): Settings {
-  return new Settings(vscode.Uri.file(target.configFile ?? target.configDir));
-}
-
 function discoveredTags(model: import('./core/model').DiscoveredConfig): string[] {
   const tags = new Set<string>();
   const addTest = (test: { tags: string[] }) => {
@@ -1158,14 +923,6 @@ async function copyTerminalCommand(target: RunTarget, args: string[], message: s
   void vscode.window.showInformationMessage(`${message} copied to the clipboard.`);
 }
 
-async function currentTargets(deps: CommandDeps): Promise<RunTarget[]> {
-  return deps.discovery.currentTargets.length > 0 ? deps.discovery.currentTargets : deps.discovery.refreshTargets();
-}
-
-async function targetById(deps: CommandDeps, id: string): Promise<RunTarget | undefined> {
-  return (await currentTargets(deps)).find((target) => target.id === id);
-}
-
 async function pickArtifact(artifacts: ArtifactRecord[], title: string): Promise<ArtifactRecord | undefined> {
   const picked = await vscode.window.showQuickPick(
     artifacts.map((artifact) => ({ label: artifact.label, description: artifact.path, artifact })),
@@ -1182,35 +939,6 @@ async function targetForArtifact(deps: CommandDeps, artifact: ArtifactRecord): P
     label: targetLabel(target), description: target.configFile ?? target.cwd, target,
   })), { title: 'Choose CLI config for this shared artifact' });
   return picked?.target;
-}
-
-function failedSelection(run: CompanionRunSummary, rootDir?: string): import('./core/runArguments').RunSelection {
-  const files = [...new Set(run.failures.flatMap((failure) => failure.file ? [failure.file] : []))];
-  const effectiveFiles = files.length > 0 ? files : run.selection.files;
-  const filters = run.failures.flatMap((failure) => (
-    failure.file && failure.titlePath && failure.titlePath.length > 0
-      ? [fullTitleFilter(failure.titlePath, failure.file, rootDir)]
-      : []
-  ));
-  return {
-    files: effectiveFiles,
-    titleFilters: filters.length > 0 ? filters : run.selection.titleFilters,
-    line: files.length === 0 ? run.selection.line : undefined,
-    locations: run.failures.every((failure) => failure.file && failure.line)
-      ? run.failures.map((failure) => ({ file: failure.file!, line: failure.line!, column: failure.column }))
-      : files.length === 0 ? run.selection.locations : undefined,
-  };
-}
-
-async function focusCompanionFor(target: RunTarget): Promise<void> {
-  if (settingsFor(target).sidebarAutoFocus) {
-    await focusCompanionView();
-  }
-}
-
-async function focusCompanionView(): Promise<void> {
-  await vscode.commands.executeCommand('workbench.view.extension.playwrightCodeLensRunner');
-  await vscode.commands.executeCommand('playwrightCodeLensRunner.testsView.focus').then(undefined, () => undefined);
 }
 
 async function showReportCommand(deps: CommandDeps): Promise<void> {
@@ -1264,91 +992,6 @@ async function recordTestCommand(deps: CommandDeps, folder: vscode.Uri | undefin
   if (input) {
     runInTerminal(target, 'Playwright Codegen', ['codegen', '--output', path.join(directory, input)]);
   }
-}
-
-function runInTerminal(target: RunTarget, name: string, args: string[]): void {
-  const terminal = createCliTerminal(target, name, args);
-  terminal.show(true);
-}
-
-async function selectionAtCursor(deps: CommandDeps): Promise<EditorTestSelection | undefined> {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor) {
-    return undefined;
-  }
-  const target = await targetForFile(deps, editor.document.uri.fsPath, { silent: true });
-  if (!target) {
-    return undefined;
-  }
-  const model = await deps.discovery.discoverForFile(target, editor.document.uri.fsPath);
-  if (!model) {
-    return undefined;
-  }
-  const selections = editorSelectionsForFile(model, editor.document.uri.fsPath, editor.document.uri.toString());
-  const cursor = editor.selection.active;
-  let best = selections.find((selection) => selection.kind === 'file');
-  for (const selection of selections) {
-    if (selection.kind === 'file') {
-      continue;
-    }
-    const position = new vscode.Position(selection.position.line, selection.position.character);
-    if (position.isAfter(cursor)) {
-      continue;
-    }
-    if (!best || selection.position.line > best.position.line
-      || (selection.position.line === best.position.line && selection.position.character >= best.position.character)) {
-      best = selection;
-    }
-  }
-  return best;
-}
-
-async function fileSelectionForUri(deps: CommandDeps, uri: vscode.Uri): Promise<EditorTestSelection | undefined> {
-  const target = await targetForFile(deps, uri.fsPath);
-  if (!target) {
-    return undefined;
-  }
-  const model = await deps.discovery.discoverForFile(target, uri.fsPath);
-  const discovered = model
-    ? editorSelectionsForFile(model, uri.fsPath, uri.toString()).find((selection) => selection.kind === 'file')
-    : undefined;
-  return discovered ?? {
-    kind: 'file',
-    targetId: target.id,
-    uri: uri.toString(),
-    file: uri.fsPath,
-    position: { line: 0, character: 0 },
-  };
-}
-
-async function prepareCompanionSelection(
-  deps: CommandDeps,
-  requested: EditorTestSelection,
-): Promise<{ target: RunTarget; selection: EditorTestSelection } | undefined> {
-  const result = await prepareSelection(requested, {
-    openDocument: () => vscode.workspace.openTextDocument(vscode.Uri.parse(requested.uri)),
-    afterSave: () => deps.discovery.refreshSavedFiles([requested.file]),
-    resolveTarget: () => requested.discoverySource !== 'ast' && requested.targetId
-      ? targetById(deps, requested.targetId)
-      : deps.discovery.resolveTargetForFile(requested.file, { prompt: false }),
-    discover: (target) => deps.discovery.discoverForFile(target, requested.file),
-    revision: (target) => deps.discovery.revisionFor(target.id),
-  });
-  if (result.error !== undefined) {
-    void vscode.window.showInformationMessage(result.error);
-    return undefined;
-  }
-  return result;
-}
-
-function selectionStillCurrent(deps: CommandDeps, target: RunTarget, selection: EditorTestSelection): boolean {
-  const document = vscode.workspace.textDocuments.find((document) => document.uri.toString() === selection.uri);
-  const current = document && !document.isDirty && document.version === selection.documentVersion
-    && deps.discovery.revisionFor(target.id) === selection.discoveryRevision;
-  if (!current) {
-    void vscode.window.showInformationMessage('The test or its configuration changed while preparing the run. Choose the action again.');
-  }
-  return Boolean(current);
 }
 
 async function targetForSelection(deps: CommandDeps, selection: EditorTestSelection): Promise<RunTarget | undefined> {
@@ -1406,87 +1049,6 @@ async function pickTarget(deps: CommandDeps, title = 'Select a Playwright config
   return picked?.target;
 }
 
-async function targetForFile(
-  deps: CommandDeps,
-  fsPath: string,
-  options: { silent?: boolean } = {},
-): Promise<RunTarget | undefined> {
-  const best = await deps.discovery.resolveTargetForFile(fsPath);
-  if (!best && !options.silent) {
-    void vscode.window.showInformationMessage('No Playwright configs found in this workspace.');
-  }
-  return best;
-}
-
-function isEditorSelection(value: unknown): value is EditorTestSelection {
-  return Boolean(
-    value
-    && typeof value === 'object'
-    && 'kind' in value
-    && 'targetId' in value
-    && 'position' in value,
-  );
-}
-
-function isUri(value: unknown): value is vscode.Uri {
-  return Boolean(value && typeof value === 'object' && 'scheme' in value && 'fsPath' in value);
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function initialTestsForSelection(
-  deps: CommandDeps,
-  target: RunTarget,
-  selection: EditorTestSelection,
-): Promise<CompanionTestItem[] | undefined> {
-  try {
-    const model = await deps.discovery.discoverForFile(target, selection.file);
-    if (!model) {
-      return undefined;
-    }
-    const uri = selection.uri ?? vscode.Uri.file(selection.file).toString();
-    const selections = editorSelectionsForFile(model, selection.file, uri).filter((s) => s.kind === 'test');
-    if (selections.length === 0) {
-      return undefined;
-    }
-    const matched = selection.kind === 'file'
-      ? selections
-      : selections.filter((s) => isSelectionMatch(s, selection));
-    const targetTests = matched;
-    return targetTests.flatMap((selection) => (selection.titlePaths ?? [selection.titlePath ?? []])
-      .map((titlePath) => ({ ...selection, titlePath })))
-      .filter((candidate) => selection.kind !== 'test' || selection.titlePaths?.length !== 1
-        || JSON.stringify(candidate.titlePath) === JSON.stringify(selection.titlePaths[0]))
-      .map((s) => {
-        const title = s.titlePath.length > 0 ? s.titlePath.join(' › ') : s.fullTitle ?? 'Playwright test';
-        const line = s.position.line + 1;
-        return {
-          id: JSON.stringify([s.file, line, s.position.character + 1, s.titlePath]),
-          title,
-          file: s.file,
-          line,
-          column: s.position.character + 1,
-          titlePath: s.titlePath,
-          status: 'pending' as const,
-        };
-      });
-  } catch {
-    return undefined;
-  }
-}
-
-function isSelectionMatch(candidate: EditorTestSelection, target: EditorTestSelection): boolean {
-  if (candidate.file !== target.file) {
-    return false;
-  }
-  if (target.kind === 'test') {
-    return candidate.position.line === target.position.line
-      && candidate.position.character === target.position.character;
-  }
-  if (target.kind === 'suite' && candidate.titlePath && target.titlePath) {
-    return target.titlePath.every((seg, i) => candidate.titlePath?.[i] === seg);
-  }
-  return true;
 }

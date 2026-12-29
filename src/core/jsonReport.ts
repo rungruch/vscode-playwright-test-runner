@@ -53,5 +53,4 @@ export interface JsonSpec {
 interface JsonTest {
   projectName?: string;
   expectedStatus?: string;
-  status?: string;
 }

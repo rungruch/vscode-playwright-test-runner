@@ -18,7 +18,9 @@ interface RunLookup {
   cwd: string;
   tests: readonly CompanionTestItem[];
   index: SourceTestIndex<number>;
-  matches: WeakMap<ExplorerTestNode, number>;
+  // Group matches by sibling list so a large file needs one weak entry per
+  // suite. Verify the node as well, since a slot can hold a replacement.
+  matches: WeakMap<readonly ExplorerNode[], { nodes: ExplorerTestNode[]; rows: number[] }>;
 }
 
 const STATUS_PRIORITY: Record<ExplorerResult['status'], number> = {
@@ -45,20 +47,25 @@ export class ExplorerResultProjector {
       entries.push({ run });
       indexes.set(run.targetId, entries);
     }
-    const visit = (node: ExplorerNode): { result?: ExplorerResult; count: number } => {
+    const visit = (node: ExplorerNode, slot: number, siblings: readonly ExplorerNode[]): { result?: ExplorerResult; count: number } => {
       if (node.kind === 'test') {
         const selection = node.selection;
         if (selection) {
           for (const entry of indexes.get(node.targetId) ?? []) {
             const { run } = entry;
             const lookup = entry.lookup ??= this.lookupFor(run);
-            let row = lookup.matches.get(node);
-            if (row === undefined) {
-              row = lookup.index.find({ file: selection.file, line: selection.position.line + 1,
-                column: selection.columnMissing ? undefined : selection.position.character + 1,
-                titlePath: selection.titlePath, title: selection.titlePath?.join(' › ') ?? node.label }) ?? -1;
-              lookup.matches.set(node, row);
+            let matches = lookup.matches.get(siblings);
+            if (!matches) {
+              matches = { nodes: [], rows: [] };
+              lookup.matches.set(siblings, matches);
             }
+            if (matches.nodes[slot] !== node) {
+              matches.nodes[slot] = node;
+              matches.rows[slot] = lookup.index.find({ file: selection.file, line: selection.position.line + 1,
+                column: selection.columnMissing ? undefined : selection.position.character + 1,
+                titlePath: selection.titlePath, title: selection.titlePath ? undefined : node.label }) ?? -1;
+            }
+            const row = matches.rows[slot];
             if (row < 0) { continue; }
             const test = lookup.tests[row];
             const unfinished = test.status === 'pending' || test.status === 'running';
@@ -77,8 +84,8 @@ export class ExplorerResultProjector {
       }
       let count = 0;
       let result: ExplorerResult | undefined;
-      for (const child of node.children) {
-        const visited = visit(child);
+      for (let i = 0; i < node.children.length; i++) {
+        const visited = visit(node.children[i], i, node.children);
         count += visited.count;
         if (!visited.result) { continue; }
         const found = visited.result;

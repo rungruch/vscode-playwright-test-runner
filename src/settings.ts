@@ -3,6 +3,7 @@ import { UiProfile } from './core/companionTypes';
 import { normalizeUiProfiles } from './core/uiProfiles';
 import { BrowserPreference, isBrowserPreference } from './core/inspectorBrowser';
 import { FlakeLabSizePreset, resolveFlakeLabRepeatEach } from './core/runArguments';
+import { SnapshotMode, UpdateSourceMethod, validateWorkers } from './core/runControls';
 
 /** Public configuration namespace for the extension. */
 export const SETTINGS_NAMESPACE = 'playwrightCodeLensRunner';
@@ -93,6 +94,22 @@ export class Settings {
 
   get companionBrowser(): BrowserPreference {
     return this.modeBrowser('companion.browser');
+  }
+
+  get companionHeaded(): boolean { return this.configuration().get<boolean>('companion.headed', false); }
+
+  get companionWorkers(): string { return validateWorkers(this.configuration().get<unknown>('companion.workers', 'config')) ?? 'config'; }
+
+  get companionOpenTraceOnFailure(): boolean { return this.configuration().get<boolean>('companion.openTraceOnFailure', false); }
+
+  get updateSnapshots(): SnapshotMode {
+    const value = this.configuration().get<SnapshotMode>('updateSnapshots', 'config');
+    return ['config', 'all', 'changed', 'missing', 'none'].includes(value) ? value : 'config';
+  }
+
+  get updateSourceMethod(): UpdateSourceMethod {
+    const value = this.configuration().get<UpdateSourceMethod>('updateSourceMethod', 'config');
+    return ['config', 'patch', '3way', 'overwrite'].includes(value) ? value : 'config';
   }
 
   get flakeLabBrowser(): BrowserPreference {

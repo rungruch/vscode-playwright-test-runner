@@ -41,3 +41,7 @@ export function supportsFailOnFlakyTests(output: string): boolean {
 export function supportsSnapshotUpdateModes(output: string): boolean {
   return isPlaywrightVersionAtLeast(output, '1.50.0');
 }
+
+export function supportsUpdateSourceMethod(output: string): boolean {
+  return isPlaywrightVersionAtLeast(output, '1.50.0');
+}

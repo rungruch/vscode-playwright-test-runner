@@ -13,6 +13,8 @@ export interface CompanionTestItem {
   durationMs?: number;
   message?: string;
   project?: string;
+  /** Exact JSON reporter trace attachments, including retries and repetitions. */
+  tracePaths?: string[];
   totalRuns?: number;
   completedRuns?: number;
   activeRuns?: number;

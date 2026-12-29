@@ -18,102 +18,137 @@ export function legacyTitle(title: string): string {
     .replace(/(?:\s+@\S+)+$/g, '').trim();
 }
 
+// Most source lines contain only a handful of cases. Bound scans for lines
+// that generate hundreds or thousands of cases from a single declaration.
+const MAX_LINEAR_CASES = 16;
+
+interface SourceLine<T> {
+  values: T[];
+  exact?: Map<string, T[]>;
+  legacy?: Map<string, T[]>;
+}
+
+function append<T>(index: Map<string, T[]>, key: string, value: T): void {
+  const values = index.get(key);
+  if (values) {
+    values.push(value);
+  } else {
+    index.set(key, [value]);
+  }
+}
+
+// Explorer selections have a structured path. Flatten it only for a legacy lookup.
+type SourceQuery = Omit<SourceTestIdentity, 'title'> & { title?: string };
+
+function displayTitle(item: SourceQuery): string {
+  return item.title ?? item.titlePath?.join(' › ') ?? '';
+}
+
+function exactKey(item: SourceQuery): string {
+  return JSON.stringify([item.column, item.titlePath ?? legacyTitle(displayTitle(item))]);
+}
+
 /** Indexes source tests independently of project, repetition, and attempt IDs. */
 export class SourceTestIndex<T> {
-  private readonly exact = new Map<string, T[]>();
-  private readonly legacy = new Map<string, T[]>();
-  private readonly locations = new Map<string, T[]>();
+  private readonly files = new Map<string, Map<number | undefined, SourceLine<T>>>();
   private readonly resolvedFiles = new Map<string, string>();
 
   constructor(private readonly identity: (value: T) => SourceTestIdentity, private readonly cwd: string) {}
 
   add(value: T): void {
     const item = this.identity(value);
-    const locKey = this.locationKey(item);
-    this.append(this.exact, this.exactKey(item, locKey), value);
-    this.append(this.legacy, this.legacyKey(item, locKey), value);
-    this.append(this.locations, locKey, value);
+    const file = this.resolveFile(item.file);
+    let lines = this.files.get(file);
+    if (!lines) {
+      lines = new Map();
+      this.files.set(file, lines);
+    }
+    let line = lines.get(item.line);
+    if (!line) {
+      line = { values: [] };
+      lines.set(item.line, line);
+    }
+    line.values.push(value);
+    if (line.exact) { append(line.exact, exactKey(item), value); }
+    if (line.legacy) { append(line.legacy, legacyTitle(item.title), value); }
   }
 
-  find(item: SourceTestIdentity): T | undefined {
-    const locKey = this.locationKey(item);
-    const exact = this.exact.get(this.exactKey(item, locKey));
-    if (exact && exact.length === 1) {
-      return exact[0];
-    }
-    const legacyList = this.legacy.get(this.legacyKey(item, locKey));
-    if (!legacyList) {
-      return undefined;
-    }
-    const itemColumn = item.column;
-    const itemTitlePath = item.titlePath;
-    let found: T | undefined;
-    for (let i = 0; i < legacyList.length; i++) {
-      const candidateValue = legacyList[i];
-      const candidate = this.identity(candidateValue);
-      if (itemColumn !== undefined && candidate.column !== undefined && itemColumn !== candidate.column) {
-        continue;
-      }
-      if (itemTitlePath && candidate.titlePath) {
-        if (!sameTitlePath(itemTitlePath, candidate.titlePath)) {
-          continue;
+  find(item: SourceQuery): T | undefined {
+    const line = this.files.get(this.resolveFile(item.file))?.get(item.line);
+    if (!line) { return undefined; }
+    if (line.values.length > MAX_LINEAR_CASES) {
+      // Build only on demand. New rows can still arrive after the first lookup.
+      line.exact ??= this.indexBy(line.values, exactKey);
+      const exact = line.exact.get(exactKey(item));
+      if (exact?.length === 1) { return exact[0]; }
+    } else {
+      let exact: T | undefined;
+      const legacy = item.titlePath ? undefined : legacyTitle(displayTitle(item));
+      for (const value of line.values) {
+        const candidate = this.identity(value);
+        if (candidate.column !== item.column) { continue; }
+        const matches = item.titlePath
+          ? candidate.titlePath && sameTitlePath(item.titlePath, candidate.titlePath)
+          : !candidate.titlePath && legacy === legacyTitle(candidate.title);
+        if (!matches) { continue; }
+        if (exact !== undefined) {
+          // A duplicate structured identity may still have a unique legacy display title.
+          return this.findLegacy(line, item);
         }
+        exact = value;
       }
-      if (found !== undefined) {
-        return undefined;
+      if (exact !== undefined) { return exact; }
+    }
+    return this.findLegacy(line, item);
+  }
+
+  atLocation(item: SourceTestIdentity): readonly T[] {
+    const values = this.files.get(this.resolveFile(item.file))?.get(item.line)?.values;
+    if (!values) { return []; }
+    if (item.column === undefined) { return values; }
+    return values.filter((value) => {
+      const column = this.identity(value).column;
+      return column === undefined || column === item.column;
+    });
+  }
+
+  private findLegacy(line: SourceLine<T>, item: SourceQuery): T | undefined {
+    const title = displayTitle(item);
+    let normalized: string | undefined;
+    let candidates = line.values;
+    if (candidates.length > MAX_LINEAR_CASES) {
+      line.legacy ??= this.indexBy(candidates, (test) => legacyTitle(test.title));
+      candidates = line.legacy.get(legacyTitle(title)) ?? [];
+    }
+    let found: T | undefined;
+    for (const value of candidates) {
+      const candidate = this.identity(value);
+      if (item.column !== undefined && candidate.column !== undefined && item.column !== candidate.column) { continue; }
+      if (item.titlePath && candidate.titlePath && !sameTitlePath(item.titlePath, candidate.titlePath)) { continue; }
+      if (!line.legacy && candidate.title !== title) {
+        normalized ??= legacyTitle(title);
+        if (legacyTitle(candidate.title) !== normalized) { continue; }
       }
-      found = candidateValue;
+      if (found !== undefined) { return undefined; }
+      found = value;
     }
     return found;
   }
 
-  atLocation(item: SourceTestIdentity): readonly T[] {
-    const values = this.locations.get(this.locationKey(item));
-    if (!values) {
-      return [];
-    }
-    if (item.column === undefined) {
-      return values;
-    }
-    const column = item.column;
-    return values.filter((value) => {
-      const candidateColumn = this.identity(value).column;
-      return candidateColumn === undefined || candidateColumn === column;
-    });
+  private indexBy(values: T[], key: (test: SourceTestIdentity) => string): Map<string, T[]> {
+    const index = new Map<string, T[]>();
+    for (const value of values) { append(index, key(this.identity(value)), value); }
+    return index;
   }
 
   private resolveFile(file: string | undefined): string {
-    if (!file) {
-      return '';
-    }
+    if (!file) { return ''; }
     let resolved = this.resolvedFiles.get(file);
     if (resolved === undefined) {
       resolved = path.isAbsolute(file) ? path.normalize(file) : path.resolve(this.cwd, file);
       this.resolvedFiles.set(file, resolved);
     }
     return resolved;
-  }
-
-  private locationKey(item: SourceTestIdentity): string {
-    return `${this.resolveFile(item.file)}\0${item.line ?? ''}`;
-  }
-
-  private exactKey(item: SourceTestIdentity, locKey: string): string {
-    const titlePart = item.titlePath ? `T\0${item.titlePath.join('\x1f')}` : `L\0${legacyTitle(item.title)}`;
-    return `${locKey}\0${item.column ?? ''}\0${titlePart}`;
-  }
-
-  private legacyKey(item: SourceTestIdentity, locKey: string): string {
-    return `${locKey}\0L\0${legacyTitle(item.title)}`;
-  }
-
-  private append(map: Map<string, T[]>, key: string, value: T): void {
-    const values = map.get(key);
-    if (values) {
-      values.push(value);
-    } else {
-      map.set(key, [value]);
-    }
   }
 }
 

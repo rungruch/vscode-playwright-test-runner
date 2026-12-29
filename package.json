@@ -2,7 +2,7 @@
   "name": "playwright-codelens-runner",
   "displayName": "Playwright CodeLens Runner",
   "description": "Playwright CodeLens actions with companion CLI runs and scoped Inspector/UI commands",
-  "version": "4.9.0",
+  "version": "5.0.0",
   "publisher": "rungruch",
   "author": {
     "name": "rungruch"
@@ -303,7 +303,7 @@
             "minimum": 1,
             "maximum": 10,
             "default": 3,
-            "markdownDescription": "Number of completed companion CLI runs retained in Test Explorer’s Run History & Sessions group. Active runs are retained until completion.",
+            "markdownDescription": "Number of completed companion CLI runs retained in Test Explorer\u2019s Run History & Sessions group. Active runs are retained until completion.",
             "scope": "window"
           },
           "playwrightCodeLensRunner.artifacts.scanDirectories": {
@@ -341,7 +341,7 @@
             ],
             "enumDescriptions": [
               "Show the complete file, suite, and test action sets.",
-              "Show Run and More… for every declaration.",
+              "Show Run and More\u2026 for every declaration.",
               "Show Run, Inspect where available, UI, and Flake Lab.",
               "Use the fileActions, suiteActions, and testActions settings below."
             ],
@@ -374,7 +374,7 @@
           "playwrightCodeLensRunner.codeLens.showRunningStatus": {
             "type": "boolean",
             "default": true,
-            "markdownDescription": "Display a live running indicator ($(sync~spin) Running…) while a companion test is executing.",
+            "markdownDescription": "Display a live running indicator ($(sync~spin) Running\u2026) while a companion test is executing.",
             "scope": "resource"
           },
           "playwrightCodeLensRunner.codeLens.fastStaticDiscovery": {
@@ -481,7 +481,49 @@
               "missing"
             ],
             "default": "config",
-            "markdownDescription": "Snapshot update mode for companion Run actions. `config` uses the Playwright configuration; `none` prevents updates; `all`, `changed`, and `missing` pass an explicit CLI mode (overrides require Playwright 1.50+). The Update Snapshots action updates using the installed Playwright CLI's default update mode."
+            "markdownDescription": "Snapshot update mode for companion Run actions. `config` uses the Playwright configuration; `none` prevents updates; `all`, `changed`, and `missing` pass an explicit CLI mode (overrides require Playwright 1.50+). The Update Snapshots action updates using the installed Playwright CLI's default update mode.",
+            "scope": "resource"
+          },
+          "playwrightCodeLensRunner.companion.headed": {
+            "type": "boolean",
+            "default": false,
+            "description": "Show the browser during regular companion runs. Off preserves the Playwright configuration.",
+            "scope": "resource"
+          },
+          "playwrightCodeLensRunner.companion.workers": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "default": "config",
+            "minimum": 1,
+            "pattern": "^(config|[1-9][0-9]*%?)$",
+            "description": "Workers for regular companion runs: config, a positive integer, or a percentage such as 50%. Flake Lab and Inspector keep their independent worker behavior.",
+            "scope": "resource"
+          },
+          "playwrightCodeLensRunner.companion.openTraceOnFailure": {
+            "type": "boolean",
+            "default": false,
+            "description": "Record retain-on-failure traces and open one recorded trace after a failed or flaky companion run. Requires managed result capture.",
+            "scope": "resource"
+          },
+          "playwrightCodeLensRunner.updateSourceMethod": {
+            "type": "string",
+            "enum": [
+              "config",
+              "patch",
+              "3way",
+              "overwrite"
+            ],
+            "enumDescriptions": [
+              "Use Playwright configuration",
+              "Write a patch file",
+              "Write a 3-way merge",
+              "Overwrite source expectations"
+            ],
+            "default": "config",
+            "description": "Source update method for companion runs. Explicit overrides require Playwright 1.50 or newer.",
+            "scope": "resource"
           }
         }
       }
@@ -560,7 +602,7 @@
       },
       {
         "command": "playwrightCodeLensRunner.more",
-        "title": "More Playwright Actions…",
+        "title": "More Playwright Actions\u2026",
         "category": "Playwright"
       },
       {
@@ -601,7 +643,7 @@
       },
       {
         "command": "playwrightCodeLensRunner.tagActions",
-        "title": "Tag Actions…",
+        "title": "Tag Actions\u2026",
         "category": "Playwright"
       },
       {
@@ -648,7 +690,7 @@
       },
       {
         "command": "playwrightCodeLensRunner.openUiProfile",
-        "title": "Open Playwright UI Profile…",
+        "title": "Open Playwright UI Profile\u2026",
         "category": "Playwright",
         "icon": "$(remote)"
       },
@@ -678,7 +720,7 @@
       },
       {
         "command": "playwrightCodeLensRunner.flakeLabWithSize",
-        "title": "Run Flake Lab with Size…",
+        "title": "Run Flake Lab with Size\u2026",
         "category": "Playwright",
         "icon": "$(beaker)"
       },
@@ -737,6 +779,12 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "playwrightCodeLensRunner.selectExplorerConfig",
+        "title": "Select Test Explorer Config",
+        "category": "Playwright",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "playwrightCodeLensRunner.retryExplorerDiscovery",
         "title": "Retry Discovery",
         "category": "Playwright",
@@ -773,12 +821,26 @@
     "views": {
       "playwrightCodeLensRunner": [
         {
+          "id": "playwrightCodeLensRunner.browseView",
+          "name": "Browse Tests",
+          "type": "webview",
+          "initialSize": 1
+        },
+        {
           "id": "playwrightCodeLensRunner.testsView",
-          "name": "Test Explorer"
+          "name": "Test Explorer",
+          "initialSize": 6
+        },
+        {
+          "id": "playwrightCodeLensRunner.settingsView",
+          "name": "Run Settings",
+          "type": "webview",
+          "initialSize": 3
         },
         {
           "id": "playwrightCodeLensRunner.artifactsView",
-          "name": "Playwright Artifacts"
+          "name": "Playwright Artifacts",
+          "initialSize": 2
         }
       ]
     },
@@ -838,6 +900,11 @@
           "command": "playwrightCodeLensRunner.refreshTestExplorer",
           "when": "view == playwrightCodeLensRunner.testsView",
           "group": "navigation@0"
+        },
+        {
+          "command": "playwrightCodeLensRunner.selectExplorerConfig",
+          "when": "view == playwrightCodeLensRunner.testsView",
+          "group": "configuration@1"
         },
         {
           "command": "playwrightCodeLensRunner.installBrowsers",
@@ -1027,10 +1094,10 @@
     "test:unit": "npm run test:compile && mocha --config .mocharc.json",
     "benchmark:core": "npm run test:compile && node scripts/benchmark-core.mjs",
     "benchmark:explorer": "node scripts/benchmark-explorer.mjs",
-    "test:extension": "npm run package && npm run test:compile && npm run test:fixture && npm run test:reporter && vscode-test",
+    "test:extension": "npm run package && npm run test:fixture && npm run test:reporter && vscode-test",
     "test:compile": "node scripts/clean-test-output.mjs && tsc -p ./ --stableTypeOrdering",
     "test:fixture": "npm ci --prefix fixtures/basic --ignore-scripts && npm ci --prefix fixtures/multipkg --ignore-scripts && npm ci --prefix fixtures/pw138 --ignore-scripts",
-    "test:reporter": "node scripts/test-companion-reporter.mjs",
+    "test:reporter": "npm run test:compile && node scripts/test-companion-reporter.mjs",
     "test:ui": "npm run package && node scripts/test-ui.mjs",
     "test:watch": "tsc -watch -p ./ --stableTypeOrdering",
     "vsix": "vsce package --no-dependencies"

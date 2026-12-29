@@ -22,7 +22,7 @@ interface Manifest {
     commands?: Array<{ command: string }>;
     menus?: Record<string, Array<{ command: string; when?: string }>>;
     viewsContainers?: { activitybar?: Array<{ id: string; title: string; icon?: string }> };
-    views?: Record<string, Array<{ id: string; name: string; when?: string }>>;
+    views?: Record<string, Array<{ id: string; name: string; when?: string; type?: string; initialSize?: number }>>;
   };
 }
 
@@ -44,8 +44,8 @@ suite('extension manifest', () => {
     assert.strictEqual(manifest.displayName, 'Playwright CodeLens Runner');
   });
 
-  test('declares the 4.9.0 release and platform floors', () => {
-    assert.strictEqual(manifest.version, '4.9.0');
+  test('declares the 5.0.0 release and platform floors', () => {
+    assert.strictEqual(manifest.version, '5.0.0');
     assert.strictEqual(manifest.engines?.vscode, '^1.125.0');
     assert.strictEqual(manifest.engines?.node, '>=22.13.0');
   });
@@ -106,6 +106,7 @@ suite('extension manifest', () => {
       'playwrightCodeLensRunner.showDiscoveryDetails',
       'playwrightCodeLensRunner.retryDiscovery',
       'playwrightCodeLensRunner.selectConfig',
+      'playwrightCodeLensRunner.selectExplorerConfig',
     ]) {
       assert.ok(commands.has(command), `${command} is contributed`);
     }
@@ -182,9 +183,14 @@ suite('extension manifest', () => {
     ]);
     assert.deepStrictEqual(
       manifest.contributes?.views?.playwrightCodeLensRunner?.map((view) => view.id),
-      ['playwrightCodeLensRunner.testsView', 'playwrightCodeLensRunner.artifactsView'],
+      ['playwrightCodeLensRunner.browseView', 'playwrightCodeLensRunner.testsView', 'playwrightCodeLensRunner.settingsView', 'playwrightCodeLensRunner.artifactsView'],
     );
     const views = manifest.contributes?.views?.playwrightCodeLensRunner ?? [];
+    assert.deepStrictEqual(views.map((view) => view.initialSize), [1, 6, 3, 2]);
+    assert.deepStrictEqual(views.filter((view) => view.type === 'webview').map((view) => view.name), ['Browse Tests', 'Run Settings']);
+    for (const key of ['companion.headed', 'companion.workers', 'companion.openTraceOnFailure', 'updateSnapshots', 'updateSourceMethod', 'flakeLab.workers']) {
+      assert.strictEqual(properties[`playwrightCodeLensRunner.${key}`]?.scope, 'resource');
+    }
     assert.strictEqual(
       views.find((view) => view.id === 'playwrightCodeLensRunner.runsView'),
       undefined,

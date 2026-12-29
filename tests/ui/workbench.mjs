@@ -155,7 +155,17 @@ test('UI slow step', async () => {
         await page.locator(`.codelens-decoration[widgetid="${widgetId}"]`).locator('a').filter({ hasText: action }).click();
       };
       const runTest = title => clickCodeLens(title, 'Run Test');
-      await use({ app, page, workspace, file, source, marker, command, openFile, runTest, clickCodeLens, replaceEditor, modifier });
+      const panel = async name => {
+        let found;
+        await expect.poll(async () => {
+          for (const frame of page.frames()) {
+            if (await frame.locator(`body[data-panel="${name}"]`).count().catch(() => 0)) { found = frame; return true; }
+          }
+          return false;
+        }, { message: `${name} controls webview is ready` }).toBe(true);
+        return found;
+      };
+      await use({ app, page, workspace, file, source, marker, command, openFile, runTest, clickCodeLens, replaceEditor, modifier, panel });
     } finally {
       if (page && testInfo.status !== testInfo.expectedStatus) {
         await page.screenshot({ path: testInfo.outputPath('workbench.png') }).catch(() => undefined);

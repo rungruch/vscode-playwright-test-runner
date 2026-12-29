@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { CompanionCliRunRequest } from '../../core/companionTypes';
+import { ExplorerFilter } from '../../core/explorerFilter';
 import { ExplorerTestNode } from '../../core/explorerTree';
 import { DiscoveredConfig } from '../../core/model';
 import { TargetDiscovery } from '../../discoveryService';
@@ -12,6 +13,8 @@ import { ExplorerElement } from '../../testExplorer';
 suite('Playwright Test Explorer', () => {
   let api: ExtensionApi;
   let fixture: vscode.WorkspaceFolder;
+  let initialRoots: ExplorerElement[];
+  let initialElements: ExplorerElement[];
 
   suiteSetup(async () => {
     const extension = vscode.extensions.getExtension<ExtensionApi>('rungruch.playwright-codelens-runner');
@@ -20,6 +23,102 @@ suite('Playwright Test Explorer', () => {
     fixture = vscode.workspace.workspaceFolders![0];
     await waitUntil('automatic complete inventory', () => tests().some((node) => node.label === 'dynamic case 2')
       && !elements().some((node) => node.kind === 'message' && node.loading));
+    initialRoots = api.explorer.getChildren();
+    initialElements = elements();
+    await api.explorer.selectConfig(undefined);
+    await api.explorer.initialize();
+  });
+
+  suiteTeardown(async () => {
+    const workspace = initialRoots.find((node) => node.kind === 'workspace');
+    await api.explorer.selectConfig(workspace?.kind === 'workspace' ? workspace.targetId : undefined);
+  });
+
+  test('defaults to one config with a native workspace and no duplicate selector', () => {
+    assert.strictEqual(initialRoots[0].kind, 'workspace');
+    assert.ok(initialRoots[0].kind === 'workspace' && initialRoots[0].targetId);
+    assert.ok(!initialElements.some((node) => node.kind === 'config'));
+    assert.ok(api.controls.state.browse.configs.length > 0);
+  });
+
+  test('switches configs without discovery and remembers the choice through refresh', async () => {
+    const target = api.discovery.currentTargets.find((target) => target.configFile?.endsWith('playwright.no-db.config.ts'))!;
+    const originalRefresh = api.discovery.refreshInventory;
+    let refreshes = 0;
+    api.discovery.refreshInventory = async () => { refreshes++; };
+    try {
+      await api.explorer.selectConfig(target.id);
+      assert.strictEqual(refreshes, 0);
+      const roots = api.explorer.getChildren();
+      assert.strictEqual(api.explorer.browseState.selectedTargetId, target.id);
+      const workspace = roots[0];
+      assert.ok(workspace.kind === 'workspace' && workspace.targetId === target.id);
+      assert.ok(!elements().some((node) => node.kind === 'config'));
+      assert.ok(tests().length > 0 && tests().every((node) => node.targetId === target.id));
+      const context = (api.explorer as unknown as { context: vscode.ExtensionContext }).context;
+      assert.strictEqual(context.workspaceState.get('explorer.config'), target.id);
+      discoveryInternals().targetsEmitter.fire(api.discovery.currentTargets);
+      assert.deepStrictEqual(api.explorer.getChildren(), roots);
+      const folder = api.explorer.getChildren(workspace)[0];
+      assert.strictEqual(api.explorer.getParent(folder)?.id, workspace.id);
+      assert.ok(elements().some((node) => node.kind === 'runHistory'));
+    } finally {
+      api.discovery.refreshInventory = originalRefresh;
+      await api.explorer.selectConfig(undefined);
+    }
+  });
+
+  test('routes the config picker, cancellation, and All configs without changing file ownership', async () => {
+    const target = api.discovery.currentTargets[0];
+    const originalPicker = vscode.window.showQuickPick;
+    let choice: string | undefined = target.id;
+    let cancel = false;
+    vscode.window.showQuickPick = (async (items: readonly (vscode.QuickPickItem & { targetId?: string })[]) => {
+      assert.strictEqual(items[0].label, 'All configs');
+      assert.strictEqual(items.length, api.discovery.currentTargets.length + 1);
+      return cancel ? undefined : items.find((item) => item.targetId === choice);
+    }) as unknown as typeof vscode.window.showQuickPick;
+    try {
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.selectExplorerConfig');
+      assert.ok(tests().every((node) => node.targetId === target.id));
+      const roots = api.explorer.getChildren();
+      cancel = true;
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.selectExplorerConfig');
+      assert.deepStrictEqual(api.explorer.getChildren(), roots);
+      cancel = false;
+      choice = undefined;
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.selectExplorerConfig');
+      assert.strictEqual(api.explorer.browseState.selectedTargetId, undefined);
+      assert.strictEqual(elements().filter((node) => node.kind === 'config').length, api.discovery.currentTargets.length);
+      assert.ok(tests().every((node) => api.explorer.selectionFor(node)?.targetId === node.targetId));
+    } finally {
+      vscode.window.showQuickPick = originalPicker;
+      await api.explorer.selectConfig(undefined);
+    }
+  });
+
+  test('keeps discovery recovery available in the selected config and falls back after removal', async () => {
+    const target = api.discovery.currentTargets[0];
+    const internals = discoveryInternals();
+    try {
+      await api.explorer.selectConfig(target.id);
+      internals.emitter.fire({ target, error: 'Broken selected config' });
+      const workspace = api.explorer.getChildren()[0];
+      assert.strictEqual(api.explorer.getTreeItem(workspace).description, 'Discovery failed');
+      const actions = api.explorer.getChildren(workspace).filter((node) => node.kind === 'retry' || node.kind === 'details');
+      assert.strictEqual(actions.length, 2);
+      assert.ok(actions.every((node) => 'targetId' in node && node.targetId === target.id));
+      internals.targetsEmitter.fire(api.discovery.currentTargets.filter((other) => other.id !== target.id));
+      const fallback = api.explorer.getChildren()[0];
+      assert.ok(fallback.kind === 'workspace' && fallback.targetId && fallback.targetId !== target.id);
+      const roots = api.explorer.getChildren();
+      await api.explorer.selectConfig(target.id);
+      assert.deepStrictEqual(api.explorer.getChildren(), roots, 'a stale picker choice is ignored');
+    } finally {
+      internals.targetsEmitter.fire(api.discovery.currentTargets);
+      internals.emitter.fire({ target, model: api.discovery.cachedModel(target.id) });
+      await api.explorer.selectConfig(undefined);
+    }
   });
 
   test('loads every config without requiring its tests to be opened', () => {
@@ -37,6 +136,45 @@ suite('Playwright Test Explorer', () => {
     assert.deepStrictEqual(generated.map((node) => node.label), ['dynamic case 1', 'dynamic case 2', 'dynamic case 3']);
     assert.ok(generated.every((node) => node.sharedDeclaration));
     assert.ok(elements().some((node) => node.kind === 'suite' && node.label === 'nested suite'));
+  });
+
+  test('distinguishes runnable tests from skips and searches real JSON reporter tags', () => {
+    const tagged = tests().find((node) => node.selection?.file.endsWith('tagged-suite.spec.ts'))!;
+    assert.ok(tagged && !tagged.skipped);
+    assert.deepStrictEqual(tagged.tags, ['@suite', '@test']);
+    const search = new ExplorerFilter();
+    const nodes = [tagged];
+    assert.strictEqual(search.project(nodes, '@suite @test', fixture.uri.fsPath).matching, 1);
+    assert.strictEqual(search.project(nodes, '!@test', fixture.uri.fsPath).matching, 0);
+    assert.ok(tests().some((node) => node.label === 'skipped test' && node.skipped));
+    assert.ok(tests().some((node) => node.label === 'adds numbers' && !node.skipped));
+  });
+
+  test('stale Run and Update Snapshots never fall through to an unrelated active editor', async () => {
+    const restore = await configure({ 'sidebar.autoFocus': false, 'sidebar.runsEnabled': true });
+    const originalRun = api.runner.run;
+    const requests: CompanionCliRunRequest[] = [];
+    api.runner.run = async (_target, request) => {
+      requests.push(request);
+      return { ...request, id: 'snapshot-scope', status: 'passed', startedAt: 1, durationMs: 1,
+        total: 1, passed: 1, failed: 0, flaky: 0, skipped: 0, failures: [] };
+    };
+    try {
+      const active = tests().find((node) => node.label === 'adds numbers')!;
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.openExplorerItem', active);
+      const node = tests().find((node) => node.label === 'dynamic case 2')!;
+      const stale = { ...node, selection: { ...node.selection!, discoveryRevision: -1 } };
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', stale);
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.updateSnapshots', stale);
+      assert.strictEqual(requests.length, 0);
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.updateSnapshots', node);
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.updateSnapshots');
+      assert.deepStrictEqual(requests.map((request) => request.selection.files[0]), [node.selection!.file, active.selection!.file]);
+      assert.ok(requests.every((request) => request.args.includes('--update-snapshots')));
+    } finally {
+      api.runner.run = originalRun;
+      await restore();
+    }
   });
 
   test('opens the selected test at its source location', async () => {
@@ -137,6 +275,12 @@ suite('Playwright Test Explorer', () => {
     const restoreSettings = await configure({ 'sidebar.autoFocus': false });
     const originalRun = api.runner.run;
     const calls: CompanionCliRunRequest[] = [];
+    const discover = api.discovery.discoverForFile;
+    const files: string[] = [];
+    api.discovery.discoverForFile = (target, file, ...args) => {
+      files.push(file);
+      return discover.call(api.discovery, target, file, ...args);
+    };
     api.runner.run = async (_target, request) => {
       calls.push(request);
       return { ...request, id: 'explorer-scope', startedAt: Date.now(), status: 'passed', durationMs: 1,
@@ -150,12 +294,15 @@ suite('Playwright Test Explorer', () => {
       await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', file);
       await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', suite);
       assert.strictEqual(calls.length, 2);
+      assert.strictEqual(files.filter((file) => file === suite.selection!.file).length, 2,
+        'each click verifies once and reuses its candidates for initial progress');
       assert.strictEqual(calls[0].targetId, suite.targetId);
       assert.deepStrictEqual(calls[0].selection.titleFilters, []);
       assert.strictEqual(calls[0].selection.line, undefined);
       assert.strictEqual(calls[1].selection.titleFilters.length, 1);
       assert.strictEqual(calls[1].selection.line, suite.selection!.position.line + 1);
     } finally {
+      api.discovery.discoverForFile = discover;
       api.runner.run = originalRun;
       await restoreSettings();
     }

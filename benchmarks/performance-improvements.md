@@ -1,6 +1,6 @@
 # Performance Optimization Report & Benchmark Results
 
-This document describes the performance optimizations applied to the core indexing and test results projection pipelines, the technical rationale for why they are significantly faster, and the full benchmark results.
+This report records the earlier indexing and result projection changes. See the [current Explorer benchmark](explorer-results.md) for the file and line index, updated measurements and worker experiment.
 
 ---
 
@@ -43,7 +43,7 @@ Four core modules were optimized without altering any external behavior, APIs, o
   ```
 - **The Fix**:
   - Keys are constructed using fast null-delimited template strings: `${locKey}\0${item.column ?? ''}\0${titlePart}`.
-  - Title paths are joined using the non-printable ASCII unit separator `\x1f`, which cannot collide with code titles.
+  - This version joined title paths using the ASCII unit separator `\x1f`. That encoding can conflate distinct paths, including `[]` and `['']`. The current source index preserves segment boundaries.
   - Candidate comparison uses `sameTitlePath(a, b)`: checks reference equality and length first, then compares strings element-by-element without any string serialization or memory allocation.
 
 ### C. Consolidating 8 Array Loops into a Single Pass in `materialize()`

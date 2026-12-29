@@ -16,11 +16,22 @@ interface PreparationServices<T extends { id: string }> {
   revision(target: T): number;
 }
 
-/** Keeps saving, async discovery, and stale-selection checks in one execution gate. */
-export async function prepareSelection<T extends { id: string }>(
-  requested: EditorTestSelection,
+interface PreparedFile<T> {
+  target: T;
+  model: DiscoveredConfig;
+  candidates: EditorTestSelection[];
+  version: number;
+  revision: number;
+  error?: undefined;
+}
+
+interface PreparationError { error: string; reason?: 'missing' }
+
+/** Save and discover once, then verify one or more selections against this revision. */
+export async function prepareFile<T extends { id: string }>(
+  requested: Pick<EditorTestSelection, 'file' | 'uri' | 'documentVersion'>,
   services: PreparationServices<T>,
-): Promise<{ target: T; selection: EditorTestSelection; error?: undefined } | { error: string; reason?: 'missing' }> {
+): Promise<PreparedFile<T> | PreparationError> {
   const document = await services.openDocument();
   if (requested.documentVersion !== undefined && requested.documentVersion !== document.version) {
     return { error: 'This test selection changed. Choose its current CodeLens action again.' };
@@ -45,17 +56,27 @@ export async function prepareSelection<T extends { id: string }>(
     return { error: 'Could not verify the current test selection. Retry after discovery finishes.' };
   }
   const candidates = editorSelectionsForFile(model, requested.file, requested.uri);
+  return { target, model, candidates, version, revision };
+}
+
+export async function prepareSelection<T extends { id: string }>(
+  requested: EditorTestSelection,
+  services: PreparationServices<T>,
+): Promise<(PreparedFile<T> & { selection: EditorTestSelection }) | PreparationError> {
+  const file = await prepareFile(requested, services);
+  if (file.error !== undefined) { return file; }
+  const { candidates, version, revision } = file;
   const selection = verifyEditorSelection(requested, candidates);
   if (!selection) {
     const titles = requested.titlePaths ?? (requested.titlePath ? [requested.titlePath] : []);
+    const requestedKeys = new Set(titles.map((title) => JSON.stringify(title)));
     const stillPresent = candidates.some((candidate) => candidate.kind === requested.kind
       && (candidate.titlePaths ?? (candidate.titlePath ? [candidate.titlePath] : []))
-        .some((path) => titles.some((title) => JSON.stringify(title) === JSON.stringify(path))));
+        .some((path) => requestedKeys.has(JSON.stringify(path))));
     return { error: 'The selected declaration is no longer available. Choose its current CodeLens action again.',
       reason: titles.length > 0 && !stillPresent ? 'missing' : undefined };
-
   }
-  return { target, selection: {
+  return { ...file, selection: {
     ...selection, discoverySource: 'cli', documentVersion: version, discoveryRevision: revision,
   } };
 }

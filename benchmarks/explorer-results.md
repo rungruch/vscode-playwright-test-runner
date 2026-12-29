@@ -1,6 +1,6 @@
 # Test Explorer result projection benchmark
 
-This benchmark measures the synchronous work that maps companion run snapshots onto Test Explorer test, suite, file, and folder decorations. It excludes Playwright CLI execution, filesystem discovery, fixture construction, and VS Code rendering; the timings are not end-to-end test-run times.
+This benchmark measures the synchronous work that maps companion run snapshots onto Test Explorer test, suite, file, and folder decorations. It excludes Playwright CLI execution, filesystem discovery, fixture construction, and VS Code rendering.
 
 ## Reproduce
 
@@ -9,13 +9,13 @@ npm ci
 npm run benchmark:explorer -- --output benchmarks/explorer-results.json
 ```
 
-For a quicker local check:
+Run a shorter check with fewer samples.
 
 ```sh
 npm run benchmark:explorer -- --sizes 1000,10000 --warmup 3 --samples 7
 ```
 
-The baseline is a standalone bundle captured from the uncommitted implementation before optimization on 2026-10-03, including its original source-identity index. It lives in [baselines/explorer-results-before.cjs](baselines/explorer-results-before.cjs); it is benchmark input and is excluded from the extension package. The current implementation is compiled from the working tree. The JSON report records SHA-256 hashes of both implementations, shared fixture code, and the benchmark script. Both the candidate and fixture tree are bundled directly from source; the benchmark aborts if those inputs change during compilation or measurement.
+The baseline is a standalone bundle captured from the uncommitted implementation before optimization on 2026-10-03, including its original source-identity index. It lives in [baselines/explorer-results-before.cjs](baselines/explorer-results-before.cjs). The extension package excludes this benchmark input. The current implementation is compiled from the working tree. The JSON report records SHA-256 hashes of both implementations, shared fixture code, and the benchmark script. Both the candidate and fixture tree are bundled directly from source. The benchmark aborts if those inputs change during compilation or measurement.
 
 ## Method
 
@@ -30,31 +30,54 @@ The baseline is a standalone bundle captured from the uncommitted implementation
 
 ## Implementation
 
-The live explorer keeps one result projector. It indexes only runs needed to resolve the inventory, caches source matches while test identities and ordering remain stable, and reads status/duration/message from each fresh snapshot. Source changes, reordered or resized plans, and changed working directories rebuild the relevant index. Replacement inventory nodes are matched anew. Cache entries are bounded by retained run IDs; inventory-node matches use weak references.
+The projector searches runs for the same target, newest first. It builds an index only when a run is needed. Each index groups rows by normalized file and line. On lines with up to 16 rows, it compares columns and structured title segments directly. Larger generated declarations use a title index built on first lookup. Legacy matching is a fallback for older reports, missing columns and ambiguous exact matches. An ambiguous match leaves the older run eligible.
 
-Folder, file, and suite totals are accumulated in one pass. File-scoped discovery reports no longer trigger an unrelated full inventory refresh. The benchmark measures result projection; it does not include savings from suppressing those refresh notifications.
+The projector caches matching row numbers and misses by sibling array and position, checking the node reference before reuse. Weak keys let discarded inventories be collected. Fresh snapshots supply the status, duration and message. Reordering tests, changing source identities or switching working directories rebuilds the run index. Removing a run drops its cache.
 
-Unit coverage checks status updates, cancellation, history clearing, reordered/expanded/reduced plans, changed source fields and working directories, replacement inventory nodes, legacy ambiguity, and fallback to older runs. Extension coverage checks that file-scoped reports avoid refresh notifications while invalidation still immediately disables stale actions.
+The traversal accumulates folder, file and suite totals in one pass. File-scoped discovery reports avoid unrelated inventory refreshes. The benchmark measures the work per projection and excludes refresh suppression.
 
-## Recorded results
+Unit tests cover live updates, cancellation, history clearing, replacement and reordered nodes, run changes, relative paths, generated declarations and ambiguous matches. Extension tests check that file-scoped reports avoid refreshes while invalidation disables stale actions immediately.
 
-Captured 2026-10-03 on Apple M1, darwin/arm64, Node v26.8.1, esbuild 0.28.2. These compare the frozen baseline with the current code, including shared source-index improvements added after 4.5.0.
+## Effect of the file and line index
+
+A CPU profile of fresh projectors attributed about 38% of samples to adding entries to the previous index and 17% to normalizing legacy titles. Grouping rows by file and line removes most string keys and defers legacy work until a query needs it.
+
+A separate paired comparison used the same 30,000-test fixture and sampling method with the immediately preceding projector. Both versions produced identical maps across all 195 snapshots. With a fresh projector, the median fell by 83%. A single heap measurement after garbage collection showed about 25.1 MiB retained for the index and results before the change and 6.2 MiB afterward.
+
+| 30,000 tests | Previous median (ms) | Updated median (ms) | Previous p95 (ms) | Updated p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| cold-full | 68.690 | 11.848 | 85.691 | 17.210 |
+| live-full | 5.936 | 5.579 | 7.163 | 6.327 |
+| live-narrow-rerun | 6.538 | 6.191 | 7.269 | 6.962 |
+| inventory-replaced | 29.645 | 11.384 | 77.722 | 16.898 |
+
+### Worker experiment
+
+A persistent Node worker ran the same compiled TypeScript projector on three retained runs and returned the complete result map. Each of the three configurations used fresh projectors, three warmups and seven measured samples. Every map matched. Worker startup was excluded.
+
+- Direct projection took 11.67 ms median.
+- Posting the full inventory and runs occupied the calling thread for 91.92 ms median. The full round trip took 277.19 ms.
+- Reusing inputs already held by the worker reduced the round trip to 50.73 ms.
+
+Keep projection on the extension host for this workload. A worker would merit another experiment if real workspace traces reveal stalls and a compact, incremental data format can avoid copying complete object graphs.
+
+## Comparison with the frozen historical baseline
+
+Captured 2026-12-29 UTC on Apple M1, darwin/arm64, Node v26.8.1, esbuild 0.28.2. This table uses the original October 2026 baseline.
 
 | Tests | Scenario | Before median (ms) | After median (ms) | Before p95 (ms) | After p95 (ms) | Speedup |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | cold-full | 12.232 | 1.886 | 13.840 | 2.326 | 6.48× |
-| 1,000 | live-full | 12.086 | 0.157 | 13.352 | 0.216 | 76.94× |
-| 1,000 | live-narrow-rerun | 11.338 | 0.157 | 11.993 | 0.425 | 72.10× |
-| 1,000 | inventory-replaced | 12.216 | 0.666 | 14.524 | 0.982 | 18.35× |
-| 10,000 | cold-full | 143.644 | 25.634 | 155.839 | 36.139 | 5.60× |
-| 10,000 | live-full | 145.247 | 1.782 | 199.184 | 3.941 | 81.52× |
-| 10,000 | live-narrow-rerun | 128.896 | 1.930 | 149.839 | 4.075 | 66.78× |
-| 10,000 | inventory-replaced | 145.774 | 9.490 | 176.047 | 16.081 | 15.36× |
-| 30,000 | cold-full | 421.975 | 76.382 | 508.973 | 101.814 | 5.52× |
-| 30,000 | live-full | 425.142 | 4.774 | 508.617 | 11.082 | 89.05× |
-| 30,000 | live-narrow-rerun | 373.329 | 5.706 | 429.747 | 10.236 | 65.43× |
-| 30,000 | inventory-replaced | 434.298 | 29.313 | 601.236 | 52.170 | 14.82× |
+| 1,000 | cold-full | 13.115 | 0.329 | 17.667 | 0.884 | 39.92× |
+| 1,000 | live-full | 12.598 | 0.136 | 16.771 | 0.206 | 92.81× |
+| 1,000 | live-narrow-rerun | 12.098 | 0.148 | 51.419 | 0.450 | 81.98× |
+| 1,000 | inventory-replaced | 12.325 | 0.698 | 14.472 | 0.868 | 17.65× |
+| 10,000 | cold-full | 142.017 | 3.804 | 170.467 | 8.652 | 37.34× |
+| 10,000 | live-full | 147.004 | 1.688 | 154.794 | 5.300 | 87.11× |
+| 10,000 | live-narrow-rerun | 121.068 | 1.438 | 129.707 | 5.708 | 84.18× |
+| 10,000 | inventory-replaced | 145.231 | 3.697 | 157.915 | 8.904 | 39.29× |
+| 30,000 | cold-full | 424.987 | 10.348 | 521.942 | 19.962 | 41.07× |
+| 30,000 | live-full | 449.354 | 4.764 | 835.866 | 17.288 | 94.32× |
+| 30,000 | live-narrow-rerun | 398.654 | 4.565 | 507.927 | 18.137 | 87.33× |
+| 30,000 | inventory-replaced | 435.242 | 9.962 | 498.829 | 20.385 | 43.69× |
 
-Empty-history timings are included in the raw report; their very small candidate times are dominated by timer overhead.
-
-See [explorer-results.json](explorer-results.json) for the captured environment, implementation hashes, and every raw sample.
+[Raw historical comparison](explorer-results.json) includes the environment, implementation hashes and every sample. The empty-history measurements are close to timer overhead.

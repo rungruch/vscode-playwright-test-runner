@@ -1,5 +1,6 @@
 import * as path from 'path';
 import { ForcedBrowser } from './inspectorBrowser';
+import { customRunControl, UpdateSourceMethod, validateWorkers, Workers } from './runControls';
 
 /** Builds Playwright CLI arguments for discovery and companion CLI tools. */
 
@@ -29,6 +30,13 @@ export interface UiArgumentOptions {
 }
 
 export type FlakeLabSizePreset = 'quick' | 'standard' | 'deep' | 'custom';
+
+export interface CompanionArgumentOptions extends UiArgumentOptions {
+  headed?: boolean;
+  workers?: Workers;
+  trace?: string;
+  updateSourceMethod?: UpdateSourceMethod;
+}
 
 export interface FlakeLabOptions extends UiArgumentOptions {
   repeatEach: number;
@@ -123,13 +131,11 @@ export function buildDebugArguments(selection: RunSelection, options: UiArgument
 
 /** Arguments for an isolated, JSON-reported companion Flake Lab run. */
 export function buildFlakeLabArguments(selection: RunSelection, options: FlakeLabOptions): string[] {
-  const args = buildCompanionTestArguments(selection, options);
-  args.push(
-    '--repeat-each', String(options.repeatEach),
-    '--workers', String(options.workers),
-    '--retries', String(options.retries),
-    '--trace', options.trace,
-  );
+  const args = buildCompanionTestArguments(selection, { ...options, workers: undefined, trace: undefined });
+  args.push('--repeat-each', String(options.repeatEach));
+  if (!customRunControl(options.extraOptions ?? [], 'workers')) { args.push('--workers', String(options.workers)); }
+  args.push('--retries', String(options.retries));
+  if (!customRunControl(options.extraOptions ?? [], 'trace')) { args.push('--trace', options.trace); }
   if (options.failOnFlakyTests) {
     args.push('--fail-on-flaky-tests');
   }
@@ -142,7 +148,7 @@ export function buildFlakeLabArguments(selection: RunSelection, options: FlakeLa
 }
 
 /** Structured non-interactive test arguments used by companion CLI runs. */
-export function buildCompanionTestArguments(selection: RunSelection, options: UiArgumentOptions): string[] {
+export function buildCompanionTestArguments(selection: RunSelection, options: CompanionArgumentOptions): string[] {
   const args = ['test'];
   if (options.configFile) {
     args.push('--config', options.configFile);
@@ -152,8 +158,7 @@ export function buildCompanionTestArguments(selection: RunSelection, options: Ui
     args.push(selection.line ? `${filter}:${selection.line}` : filter);
   }
   for (const location of selection.locations ?? []) {
-    // Match the complete native path, including both Windows separator forms.
-    const filter = `^${escapeRegExp(location.file.replaceAll('\\', '/')).replaceAll('/', '[/\\\\]')}$`;
+    const filter = playwrightFileFilter(location.file, options.cwd);
     args.push(`${filter}:${location.line}${location.column ? `:${location.column}` : ''}`);
   }
   if (options.browser) {
@@ -167,9 +172,17 @@ export function buildCompanionTestArguments(selection: RunSelection, options: Ui
   if (selection.titleFilters.length > 0) {
     args.push('--grep', combineFilters(selection.titleFilters));
   }
-  if (options.updateSnapshots === true) {
+  const custom = (flag: Parameters<typeof customRunControl>[1]) => customRunControl(options.extraOptions ?? [], flag);
+  if (options.headed && !custom('headed')) { args.push('--headed'); }
+  const workers = validateWorkers(options.workers);
+  if (workers && workers !== 'config' && !custom('workers')) { args.push('--workers', workers); }
+  if (options.trace && !custom('trace')) { args.push('--trace', options.trace); }
+  if (options.updateSourceMethod && options.updateSourceMethod !== 'config' && !custom('updateSourceMethod')) {
+    args.push('--update-source-method', options.updateSourceMethod);
+  }
+  if (options.updateSnapshots === true && !custom('updateSnapshots')) {
     args.push('--update-snapshots');
-  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'config') {
+  } else if (typeof options.updateSnapshots === 'string' && options.updateSnapshots !== 'config' && !custom('updateSnapshots')) {
     args.push(`--update-snapshots=${options.updateSnapshots}`);
   }
   return args;
@@ -251,16 +264,9 @@ export function combineFilters(filters: string[]): string {
   return filters.map((f) => `(?:${f})`).join('|');
 }
 
-function relativeOrAbsolute(file: string, cwd: string): string {
-  const relative = path.relative(cwd, file);
-  if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
-    return relative;
-  }
-  return file;
-}
-
-/** Playwright treats positional file arguments as regular expressions. */
-function playwrightFileFilter(file: string, cwd?: string): string {
-  const fileFilter = cwd ? relativeOrAbsolute(file, cwd) : file;
-  return escapeRegExp(fileFilter.replaceAll('\\', '/'));
+/** Playwright matches positional regexes against the entire absolute test path. */
+function playwrightFileFilter(file: string, cwd = process.cwd()): string {
+  const absolute = path.isAbsolute(file) || path.win32.isAbsolute(file) ? file : path.resolve(cwd, file);
+  const portable = escapeRegExp(absolute.replaceAll('\\', '/')).replaceAll('/', '[/\\\\]');
+  return `^${portable}$`;
 }

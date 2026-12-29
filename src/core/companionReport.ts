@@ -14,6 +14,7 @@ interface JsonResult {
   duration?: number;
   error?: JsonResultError;
   errors?: JsonResultError[];
+  attachments?: Array<{ name?: string; path?: string }>;
 }
 
 interface JsonTest {
@@ -138,6 +139,7 @@ export function withParsedReport(
   const parsedTests = parsed.tests.map((test) => ({
     ...test,
     file: resolveReportFile(test.file),
+    ...(test.tracePaths ? { tracePaths: test.tracePaths.map((file) => absoluteReportFile(file, run.cwd)!) } : {}),
   }));
   const parsedFailures = parsed.failures.map((failure) => ({
     ...failure,
@@ -167,6 +169,9 @@ export function withParsedReport(
     }
 
     aggregate.totalRuns = (aggregate.totalRuns ?? 0) + 1;
+    if (parsedTest.tracePaths?.length) {
+      aggregate.tracePaths = [...new Set([...(aggregate.tracePaths ?? []), ...parsedTest.tracePaths])];
+    }
     aggregate.completedRuns = (aggregate.completedRuns ?? 0) + 1;
     aggregate.durationMs = (aggregate.durationMs ?? 0) + (parsedTest.durationMs ?? 0);
     if (parsedTest.status === 'passed') {
@@ -203,6 +208,9 @@ export function withParsedReport(
           title: existing.title,
           file: existing.file ?? aggTest.file,
           line: existing.line ?? aggTest.line,
+          ...((existing.tracePaths?.length || aggTest.tracePaths?.length) ? {
+            tracePaths: [...new Set([...(existing.tracePaths ?? []), ...(aggTest.tracePaths ?? [])])],
+          } : {}),
         };
       } else {
         mergedTests.push(aggTest);
@@ -303,6 +311,9 @@ function visitSpec(
     const diagnosticResult = isFlaky
       ? results.find((result) => isFailure(result.status ?? 'unknown')) ?? final
       : final;
+    const tracePaths = [...new Set(results.flatMap((result) => (result.attachments ?? [])
+      .flatMap((attachment) => attachment.name === 'trace' && typeof attachment.path === 'string' && attachment.path
+        ? [attachment.path] : [])))];
     summary.tests.push({
       id: JSON.stringify([file, line, spec.column, sourceTitlePath(titlePath, file), test.projectName]),
       title: testTitle,
@@ -314,6 +325,7 @@ function visitSpec(
       durationMs: totalDuration,
       message: testStatus === 'failed' || testStatus === 'flaky' ? errorMessage(diagnosticResult) : undefined,
       project: test.projectName,
+      ...(tracePaths.length ? { tracePaths } : {}),
     });
     if (testStatus === 'passed' || testStatus === 'flaky') {
       summary.passed++;

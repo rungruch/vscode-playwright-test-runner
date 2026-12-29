@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import type { ExtensionApi } from '../../extension';
 import { resolveRunTarget } from '../../runTarget';
 import { Settings } from '../../settings';
+import { CompanionCliRunRequest } from '../../core/companionTypes';
 
 suite('multi-root workspace discovery', () => {
   let api: ExtensionApi;
@@ -82,6 +83,7 @@ suite('multi-root workspace discovery', () => {
 
   test('lists both workspace roots and keeps overlapping configs distinct in Test Explorer', async () => {
     await api.explorer.initialize();
+    await api.explorer.selectConfig(undefined);
     const workspaces = api.explorer.getChildren().filter((node) => node.kind === 'workspace');
     assert.strictEqual(workspaces.length, 2);
     const configs = workspaces.flatMap((workspace) => api.explorer.getChildren(workspace));
@@ -95,6 +97,117 @@ suite('multi-root workspace discovery', () => {
       const tests = files.flatMap((file) => api.explorer.getChildren(file));
       assert.strictEqual(tests.length, 1);
       assert.ok(api.explorer.selectionFor(tests[0]));
+    }
+  });
+
+  test('focuses the config in the selected workspace root', async () => {
+    const target = api.discovery.currentTargets.find((target) => target.workspaceFolder.index === 1)!;
+    try {
+      await api.explorer.selectConfig(target.id);
+      const roots = api.explorer.getChildren();
+      assert.strictEqual(api.explorer.browseState.selectedTargetId, target.id);
+      assert.strictEqual(api.controls.state.scope, target.workspaceFolder.name);
+      const workspaces = roots.filter((node) => node.kind === 'workspace');
+      assert.strictEqual(workspaces.length, 1);
+      assert.ok(workspaces[0].kind === 'workspace' && workspaces[0].folder.uri.toString() === target.workspaceFolder.uri.toString());
+      assert.ok(api.explorer.getChildren(workspaces[0]).every((node) => node.kind !== 'config'));
+    } finally {
+      await api.explorer.selectConfig(undefined);
+    }
+  });
+
+  test('isolates Run Settings by folder and remembers the All configs workspace for the session', async () => {
+    const folders = vscode.workspace.workspaceFolders!;
+    const configurations = folders.map((folder) => vscode.workspace.getConfiguration('playwrightCodeLensRunner', folder.uri));
+    const previous = configurations.map((config) => config.inspect('companion.workers')?.workspaceFolderValue);
+    const settingsFiles = folders.map((folder) => vscode.Uri.joinPath(folder.uri, '.vscode', 'settings.json'));
+    const savedSettings = await Promise.all(settingsFiles.map((uri) => vscode.workspace.fs.readFile(uri).then((bytes) => bytes, () => undefined)));
+    const targets = folders.map((folder) => api.discovery.currentTargets.find((target) => target.workspaceFolder.uri.toString() === folder.uri.toString())!);
+    try {
+      await configurations[0].update('companion.workers', 2, vscode.ConfigurationTarget.WorkspaceFolder);
+      await configurations[1].update('companion.workers', 3, vscode.ConfigurationTarget.WorkspaceFolder);
+      await api.explorer.selectConfig(targets[1].id);
+      assert.strictEqual(api.controls.state.values['companion.workers'], '3');
+      await api.controls.handleMessage({ type: 'setting', key: 'companion.workers', value: '50%' });
+      assert.strictEqual(new Settings(folders[0].uri).companionWorkers, '2');
+      assert.strictEqual(new Settings(folders[1].uri).companionWorkers, '50%');
+      await api.explorer.selectConfig(undefined);
+      assert.strictEqual(api.controls.state.workspaceUri, folders[0].uri.toString());
+      assert.strictEqual(api.controls.state.selectWorkspace, true);
+      await api.controls.handleMessage({ type: 'workspace', uri: folders[1].uri.toString() });
+      await api.explorer.selectConfig(targets[0].id);
+      assert.strictEqual(api.controls.state.values['companion.workers'], '2');
+      await api.explorer.selectConfig(undefined);
+      assert.strictEqual(api.controls.state.workspaceUri, folders[1].uri.toString());
+      assert.strictEqual(api.controls.state.values['companion.workers'], '50%');
+    } finally {
+      for (let index = 0; index < configurations.length; index++) {
+        await configurations[index].update('companion.workers', previous[index], vscode.ConfigurationTarget.WorkspaceFolder);
+        const saved = savedSettings[index];
+        if (saved) { await vscode.workspace.fs.writeFile(settingsFiles[index], saved); }
+        else {
+          await vscode.workspace.fs.delete(settingsFiles[index]);
+          const directory = vscode.Uri.joinPath(folders[index].uri, '.vscode');
+          if (!(await vscode.workspace.fs.readDirectory(directory)).length) { await vscode.workspace.fs.delete(directory); }
+        }
+      }
+      await api.explorer.selectConfig(undefined);
+    }
+  });
+
+  test('runs with the owning folder settings when the config is in another workspace root', async () => {
+    const folders = vscode.workspace.workspaceFolders!;
+    const configurations = folders.map((folder) => vscode.workspace.getConfiguration('playwrightCodeLensRunner', folder.uri));
+    const files = folders.map((folder) => vscode.Uri.joinPath(folder.uri, '.vscode', 'settings.json'));
+    const saved = await Promise.all(files.map((uri) => vscode.workspace.fs.readFile(uri).then((bytes) => bytes, () => undefined)));
+    const values = [
+      { 'companion.workers': 2, 'companion.headed': false, updateSnapshots: 'config', updateSourceMethod: 'config' },
+      { configFiles: ['../app1/playwright.config.ts'], 'companion.workers': 5, 'companion.headed': true,
+        updateSnapshots: 'none', updateSourceMethod: 'patch', 'flakeLab.workers': 7, 'sidebar.autoFocus': false },
+    ];
+    const previous = values.map((entries, index) => Object.keys(entries).map((key) => [key, configurations[index].inspect(key)?.workspaceFolderValue] as const));
+    const run = api.runner.run;
+    const requests: CompanionCliRunRequest[] = [];
+    try {
+      for (let index = 0; index < values.length; index++) {
+        for (const [key, value] of Object.entries(values[index])) { await configurations[index].update(key, value, vscode.ConfigurationTarget.WorkspaceFolder); }
+      }
+      await api.explorer.refresh();
+      const target = api.discovery.currentTargets.find((target) => target.workspaceFolder.index === 1)!;
+      assert.strictEqual(vscode.workspace.getWorkspaceFolder(vscode.Uri.file(target.configFile!))?.index, 0);
+      await api.explorer.selectConfig(target.id);
+      const descendants = (node?: Parameters<typeof api.explorer.getChildren>[0]): ReturnType<typeof api.explorer.getChildren> =>
+        api.explorer.getChildren(node).flatMap((child) => [child, ...descendants(child)]);
+      const node = descendants().find((node) => node.kind === 'test')!;
+      assert.ok(node.kind === 'test' && node.selection);
+      api.runner.run = async (_target, request) => {
+        requests.push(request);
+        return { ...request, id: 'shared-config-scope', status: 'passed', startedAt: Date.now(), durationMs: 1,
+          total: 1, passed: 1, failed: 0, flaky: 0, skipped: 0, failures: [] };
+      };
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', node);
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.flakeLab', node.selection);
+      assert.strictEqual(requests.length, 2);
+      assert.strictEqual(requests[0].args[requests[0].args.indexOf('--workers') + 1], '5');
+      assert.ok(requests[0].args.includes('--headed'));
+      assert.ok(requests[0].args.includes('--update-snapshots=none'));
+      assert.strictEqual(requests[0].args[requests[0].args.indexOf('--update-source-method') + 1], 'patch');
+      assert.strictEqual(requests[1].args[requests[1].args.indexOf('--workers') + 1], '7');
+      assert.ok(!requests[1].args.includes('--headed'));
+    } finally {
+      api.runner.run = run;
+      for (let index = 0; index < configurations.length; index++) {
+        for (const [key, value] of previous[index]) { await configurations[index].update(key, value, vscode.ConfigurationTarget.WorkspaceFolder); }
+        const contents = saved[index];
+        if (contents) { await vscode.workspace.fs.writeFile(files[index], contents); }
+        else {
+          await vscode.workspace.fs.delete(files[index]);
+          const directory = vscode.Uri.joinPath(folders[index].uri, '.vscode');
+          if (!(await vscode.workspace.fs.readDirectory(directory)).length) { await vscode.workspace.fs.delete(directory); }
+        }
+      }
+      await api.explorer.refresh();
+      await api.explorer.selectConfig(undefined);
     }
   });
 
@@ -160,15 +273,15 @@ suite('multi-root workspace discovery', () => {
     const context = discoveryContext();
     const key = configOwnerKey(uri.fsPath);
     const cacheKey = `${stale.id}\0${path.normalize(uri.fsPath)}`;
-    const internals = api.discovery as unknown as { fileCache: Map<string, typeof scoped> };
+    const internals = api.discovery as unknown as { cache: { files: Map<string, typeof scoped> } };
     try {
       await context.workspaceState.update(key, stale.id);
-      internals.fileCache.set(cacheKey, { ...scoped, files: [] });
+      internals.cache.files.set(cacheKey, { ...scoped, files: [] });
       const resolved = await api.discovery.resolveTargetForFile(uri.fsPath, { prompt: false });
       assert.ok(resolved && resolved.id !== stale.id, 'another current owner replaces the stale choice');
       assert.strictEqual(context.workspaceState.get<string>(key), undefined, 'the stale persisted choice is cleared');
     } finally {
-      internals.fileCache.delete(cacheKey);
+      internals.cache.files.delete(cacheKey);
       await context.workspaceState.update(key, undefined);
     }
   });

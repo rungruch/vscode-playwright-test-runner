@@ -6,7 +6,6 @@ import {
   DiscoveredLocation,
   DiscoveredSuite,
   DiscoveredTest,
-  isSkippedStatus,
 } from './model';
 
 /**
@@ -151,15 +150,20 @@ function convertSpec(
     return undefined;
   }
   const projects = new Set<string>();
-  let skipped = false;
-  for (const t of spec.tests ?? []) {
+  // --list reports status=skipped even for runnable tests without results.
+  const rows = spec.tests ?? [];
+  const skipped = rows.length > 0 && rows.every((row) => row?.expectedStatus === 'skipped');
+  for (const t of rows) {
     if (t?.projectName) {
       projects.add(t.projectName);
       projectNames.add(t.projectName);
     }
-    if (isSkippedStatus(t?.status) || t?.expectedStatus === 'skipped') {
-      skipped = true;
-    }
+  }
+  // JSON reporters can strip the leading @ from both suite and test tags.
+  const tags = new Set<string>();
+  for (const tag of Array.isArray(spec.tags) ? spec.tags : []) {
+    const name = typeof tag === 'string' ? tag.trim().replace(/^@+/, '') : '';
+    if (name) { tags.add(`@${name}`); }
   }
   const specId = typeof spec.id === 'string' && spec.id.length > 0 ? spec.id : fallbackSpecId(file, spec, titlePath);
   return {
@@ -172,7 +176,7 @@ function convertSpec(
       column: spec.column ?? 0,
     },
     projects: [...projects].sort(),
-    tags: Array.isArray(spec.tags) ? spec.tags.filter((t): t is string => typeof t === 'string') : [],
+    tags: [...tags],
     skipped,
   };
 }

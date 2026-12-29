@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
 
 const rootDirectory = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -32,6 +33,7 @@ const fixtures = [
 ];
 
 for (const fixture of fixtures) {
+  await verifyExactFileScope(fixture);
   await verifyFixture(fixture, false);
   await verifyFixture(fixture, true);
   await verifyFailureColors(fixture);
@@ -39,6 +41,31 @@ for (const fixture of fixtures) {
 }
 
 console.log('Companion reporter compatibility checks passed.');
+
+async function verifyExactFileScope(fixture) {
+  const require = createRequire(import.meta.url);
+  const { buildCompanionTestArguments, buildDiscoveryArguments } = require('../out/core/runArguments.js');
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-exact-')));
+  try {
+    const cli = path.join(fixture.directory, 'node_modules', 'playwright', 'cli.js');
+    const spec = path.join(directory, 'login.spec.js');
+    await fs.mkdir(path.join(directory, 'nested'));
+    for (const file of [spec, path.join(directory, 'admin-login.spec.js'), path.join(directory, 'nested', 'login.spec.js')]) {
+      await fs.writeFile(file, `const { test } = require(${JSON.stringify(path.join(fixture.directory, 'node_modules', '@playwright', 'test'))});\n`
+        + `test('same name', () => {});\n`);
+    }
+    const options = { cwd: directory };
+    const discovery = buildDiscoveryArguments({ ...options, files: [spec] });
+    const selected = buildCompanionTestArguments({ files: [spec], line: 2, titleFilters: ['same name'] }, options);
+    for (const args of [discovery, [...selected, '--list', '--reporter=json']]) {
+      const result = await run(process.execPath, [cli, ...args], options);
+      assert.equal(result.code, 0, result.stderr || result.stdout);
+      assert.deepEqual(JSON.parse(result.stdout).suites.map((suite) => suite.file), ['login.spec.js'], fixture.name);
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
 
 async function verifyFailureColors(fixture) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-colored-failure-'));

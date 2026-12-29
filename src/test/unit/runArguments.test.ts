@@ -120,12 +120,28 @@ suite('runArguments', () => {
         cwd: '/ws',
         files: ['/ws/tests/login[smoke].spec.ts'],
       }),
-      ['test', '--list', '--reporter=json', '--config', '/ws/playwright.config.ts', 'tests/login\\[smoke\\]\\.spec\\.ts'],
+      ['test', '--list', '--reporter=json', '--config', '/ws/playwright.config.ts', '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\[smoke\\]\\.spec\\.ts$'],
     );
     assert.deepStrictEqual(
       buildDiscoveryArguments({ files: ['C:\\work space\\tests\\login.spec.ts'] }),
-      ['test', '--list', '--reporter=json', 'C:/work space/tests/login\\.spec\\.ts'],
+      ['test', '--list', '--reporter=json', '^C:[/\\\\]work space[/\\\\]tests[/\\\\]login\\.spec\\.ts$'],
     );
+  });
+
+  test('isolates the exact file across discovery, normal runs, Inspector and UI', () => {
+    const file = '/ws/login[1].spec.ts';
+    const selection = { files: [file], titleFilters: [], line: 5 };
+    const options = { cwd: '/ws' };
+    const discovery = buildDiscoveryArguments({ ...options, files: [file] }).at(-1)!;
+    for (const build of [buildCompanionTestArguments, buildDebugArguments, buildUiArguments]) {
+      assert.strictEqual(build(selection, options).at(-1), `${discovery}:5`);
+    }
+    const regex = new RegExp(discovery);
+    assert.match(file, regex);
+    assert.match(file.replaceAll('/', '\\'), regex);
+    for (const other of ['/ws/admin-login[1].spec.ts', '/ws/nested/login[1].spec.ts', '/other' + file, file + '.bak']) {
+      assert.doesNotMatch(other, regex);
+    }
   });
 
   test('builds scoped Playwright UI arguments with CLI projects', () => {
@@ -142,7 +158,7 @@ suite('runArguments', () => {
       [
         'test', '--ui',
         '--config', '/ws/playwright.config.ts',
-        'tests/login\\.spec\\.ts',
+        '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$',
         '--project', 'chromium',
         '--project', 'webkit',
         '--headed',
@@ -160,7 +176,7 @@ suite('runArguments', () => {
       [
         'test', '--debug',
         '--config', '/ws/playwright.config.ts',
-        'tests/login\\.spec\\.ts',
+        '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$',
         '--project', 'chromium',
         '--grep', 'Login succeeds(?:\\s+@\\S+)*$',
       ],
@@ -173,7 +189,7 @@ suite('runArguments', () => {
         { files: ['/ws/tests/login.spec.ts'], titleFilters: [] },
         { cwd: '/ws', browser: 'firefox' },
       ),
-      ['test', '--debug', 'tests/login\\.spec\\.ts', '--browser', 'firefox'],
+      ['test', '--debug', '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$', '--browser', 'firefox'],
     );
   });
 
@@ -190,7 +206,7 @@ suite('runArguments', () => {
       [
         'test', '--debug',
         '--config', '/work space/configs/playwright custom.config.ts',
-        'e2e tests/login\\.spec\\.ts',
+        '^[/\\\\]work space[/\\\\]e2e tests[/\\\\]login\\.spec\\.ts$',
         '--timeout=2500',
       ],
     );
@@ -201,7 +217,7 @@ suite('runArguments', () => {
       { files: ['/elsewhere/x.spec.ts'], titleFilters: [] },
       { cwd: '/ws' },
     );
-    assert.ok(args.includes('/elsewhere/x\\.spec\\.ts'));
+    assert.ok(args.includes('^[/\\\\]elsewhere[/\\\\]x\\.spec\\.ts$'));
   });
 
   test('escapes portable Inspector/UI file regexes', () => {
@@ -210,14 +226,14 @@ suite('runArguments', () => {
         { files: ['/ws/tests/metachar[smoke]+.spec.ts'], titleFilters: [] },
         { cwd: '/ws' },
       ),
-      ['test', '--debug', 'tests/metachar\\[smoke\\]\\+\\.spec\\.ts'],
+      ['test', '--debug', '^[/\\\\]ws[/\\\\]tests[/\\\\]metachar\\[smoke\\]\\+\\.spec\\.ts$'],
     );
     assert.deepStrictEqual(
       buildUiArguments(
         { files: ['C:\\work space\\tests\\login.spec.ts'], titleFilters: [] },
         { cwd: '/ws' },
       ),
-      ['test', '--ui', 'C:/work space/tests/login\\.spec\\.ts'],
+      ['test', '--ui', '^C:[/\\\\]work space[/\\\\]tests[/\\\\]login\\.spec\\.ts$'],
     );
   });
 
@@ -228,7 +244,7 @@ suite('runArguments', () => {
     );
     assert.deepStrictEqual(args, [
       'test', '--debug',
-      'tests/dynamic\\.spec\\.ts:17',
+      '^[/\\\\]ws[/\\\\]tests[/\\\\]dynamic\\.spec\\.ts$:17',
       '--project', 'chromium',
     ]);
   });
@@ -244,7 +260,7 @@ suite('runArguments', () => {
     );
     assert.deepStrictEqual(args, [
       'test', '--debug',
-      'tests/dynamic\\.spec\\.ts:17',
+      '^[/\\\\]ws[/\\\\]tests[/\\\\]dynamic\\.spec\\.ts$:17',
       '--grep', 'Dynamic case.*second(?:\\s+@\\S+)*$',
     ]);
   });
@@ -266,7 +282,7 @@ suite('runArguments', () => {
         },
       ),
       [
-        'test', '--config', '/ws/playwright.config.ts', 'tests/login\\.spec\\.ts:12',
+        'test', '--config', '/ws/playwright.config.ts', '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$:12',
         '--project', 'chromium', '--grep', 'Login flow',
         '--repeat-each', '10', '--workers', '1', '--retries', '1', '--trace', 'on',
         '--fail-on-flaky-tests', '--headed',
@@ -280,7 +296,7 @@ suite('runArguments', () => {
         { files: ['/ws/tests/login.spec.ts'], titleFilters: [] },
         { cwd: '/ws', browser: 'firefox' },
       ),
-      ['test', 'tests/login\\.spec\\.ts', '--browser=firefox'],
+      ['test', '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$', '--browser=firefox'],
     );
     assert.deepStrictEqual(
       buildFlakeLabArguments(
@@ -296,7 +312,7 @@ suite('runArguments', () => {
         },
       ),
       [
-        'test', 'tests/login\\.spec\\.ts', '--browser=webkit',
+        'test', '^[/\\\\]ws[/\\\\]tests[/\\\\]login\\.spec\\.ts$', '--browser=webkit',
         '--repeat-each', '3', '--workers', '1', '--retries', '0', '--trace', 'off',
       ],
     );

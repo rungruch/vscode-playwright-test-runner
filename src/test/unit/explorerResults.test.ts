@@ -126,6 +126,20 @@ suite('explorer run results', () => {
     assert.ok(projector.project([{ ...one }], [summary]).has(one.id));
   });
 
+  test('rechecks matches and misses after sibling slots are reordered or replaced', () => {
+    const projector = new ExplorerResultProjector();
+    const children = [node('one'), node('two'), node('unmatched')];
+    const nodes = [group(children)];
+    const summary = run([resultTest('one', 'failed'), resultTest('two', 'passed')]);
+    projector.project(nodes, [summary]);
+    children.reverse();
+    children[1] = { ...node('two', 4), id: children[1].id };
+    const results = projector.project(nodes, [summary]);
+    assert.deepStrictEqual(children.map(child => results.get(child.id)?.status), [undefined, undefined, 'failed']);
+    assert.strictEqual(results.get('suite')?.testedCount, 1);
+    assert.strictEqual(results.get('suite')?.testCount, 3);
+  });
+
   test('keeps older results for cached misses and ambiguous legacy matches', () => {
     const projector = new ExplorerResultProjector();
     const one = node('one');

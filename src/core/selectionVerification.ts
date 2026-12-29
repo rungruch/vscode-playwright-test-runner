@@ -3,24 +3,32 @@ import { EditorTestSelection } from './editorSelections';
 
 /** Reconciles a source declaration without ever widening it to its entire file. */
 export function verifyEditorSelection(selection: EditorTestSelection, candidates: readonly EditorTestSelection[]): EditorTestSelection | undefined {
+  const file = path.normalize(selection.file);
   const scoped = candidates.filter((candidate) => candidate.kind === selection.kind
-    && path.normalize(candidate.file) === path.normalize(selection.file));
+    && (candidate.file === selection.file || path.normalize(candidate.file) === file));
   if (selection.kind === 'file') {
     return scoped[0];
   }
   const titles = selection.titlePaths ?? (selection.titlePath ? [selection.titlePath] : []);
-  const matchesTitle = (candidate: EditorTestSelection) => titles.length > 0 && titles.every((titles) => (
-    (candidate.titlePaths ?? (candidate.titlePath ? [candidate.titlePath] : []))
-      .some((path) => JSON.stringify(path) === JSON.stringify(titles))
-  ));
+  const requested = titles.map((title) => JSON.stringify(title));
+  const matchesTitle = (candidate: EditorTestSelection) => {
+    if (!requested.length) { return false; }
+    const paths = candidate.titlePaths ?? (candidate.titlePath ? [candidate.titlePath] : []);
+    if (requested.length === 1) {
+      return paths.some((title) => JSON.stringify(title) === requested[0]);
+    }
+    // Preserve title boundaries and subset matching for generated cases.
+    const available = new Set(paths.map((title) => JSON.stringify(title)));
+    return requested.every((key) => available.has(key));
+  };
   const onLine = scoped.filter((candidate) => candidate.position.line === selection.position.line);
   const atLocation = onLine.filter((candidate) => candidate.columnMissing
     ? selection.discoverySource === 'ast' && selection.declarationsOnLine === 1 && onLine.length === 1
     : candidate.position.character === selection.position.character);
-  const matching = atLocation.filter((candidate) => selection.discoverySource === 'ast' || matchesTitle(candidate));
-  const byTitle = scoped.filter((candidate) => matchesTitle(candidate)
+  const matchingLocation = atLocation.filter((candidate) => selection.discoverySource === 'ast' || matchesTitle(candidate));
+  const matches = matchingLocation.length === 1 ? matchingLocation : scoped.filter((candidate) => matchesTitle(candidate)
     && !(selection.discoverySource === 'ast' && candidate.columnMissing && selection.declarationsOnLine !== 1));
-  const candidate = matching.length === 1 ? matching[0] : byTitle.length === 1 ? byTitle[0] : undefined;
+  const candidate = matches.length === 1 ? matches[0] : undefined;
   if (!candidate) {
     return undefined;
   }

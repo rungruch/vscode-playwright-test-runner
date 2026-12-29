@@ -41,7 +41,7 @@ suite('explorer tree', () => {
     assert.deepStrictEqual(cases.map((node) => node.label), ['admin', 'superadmin']);
     assert.deepStrictEqual(cases[0].projects, ['chromium', 'firefox']);
     assert.deepStrictEqual(cases[0].tags, ['@smoke']);
-    assert.ok(cases[0].skipped);
+    assert.strictEqual(cases[0].skipped, false, 'one skipped project does not skip the whole test');
     assert.deepStrictEqual(cases[0].selection?.titlePaths, [['checkout', 'admin']]);
     assert.strictEqual(cases[0].selection?.discoveryRevision, 7);
     const reconciled = verifyEditorSelection(cases[0].selection!, editorSelectionsForFile(model, file, uri(file)));
