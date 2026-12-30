@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import {
   buildCompanionTestArguments,
   buildDebugArguments,
@@ -9,13 +10,46 @@ import {
   buildTagArguments,
   buildUiArguments,
   combineFilters,
+  companionCommandPreview,
   escapeRegExp,
   fullTitleFilter,
   resolveFlakeLabRepeatEach,
   suiteTitleFilter,
 } from '../../core/runArguments';
+import { extractPlaywrightTerminalCommand } from '../../core/terminalLink';
+import { quoteForTerminal } from '../../core/terminalQuote';
 
 suite('runArguments', () => {
+  test('previews a nested config and sibling tests without changing the execution arguments', () => {
+    const workspace = path.resolve('my workspace');
+    const cwd = path.join(workspace, 'app1', 'configs');
+    const file = path.join(workspace, 'app1', 'tests', 'app1.spec.ts');
+    const args = buildCompanionTestArguments({ files: [file], titleFilters: [] },
+      { cwd, configFile: path.join(cwd, 'playwright.config.ts') });
+    const original = [...args];
+    const command = companionCommandPreview(args, cwd, workspace);
+    const filter = process.platform === 'win32' ? '[/\\\\]app1[/\\\\]tests[/\\\\]app1\\.spec\\.ts$' : '/app1/tests/app1\\.spec\\.ts$';
+    assert.strictEqual(command, quoteForTerminal('npx', ['playwright', 'test', '--config', 'playwright.config.ts', filter]));
+    assert.match(file, new RegExp(filter));
+    assert.doesNotMatch(path.join(workspace, 'app2', 'tests', 'app1.spec.ts'), new RegExp(filter));
+    assert.deepStrictEqual(args, original);
+  });
+
+  test('preserves locations, title filters and run options in a configless command preview', () => {
+    const cwd = path.resolve('workspace');
+    const file = path.join(cwd, 'tests', 'my [login].spec.ts');
+    const grep = fullTitleFilter(["admin's login"], file);
+    const args = buildCompanionTestArguments({ files: [file], locations: [{ file, line: 12, column: 4 }], titleFilters: [grep] },
+      { cwd, projects: ['Desktop Chrome'], headed: true });
+    const command = companionCommandPreview(args, cwd, cwd);
+    assert.ok(!command.includes('--reporter'));
+    assert.ok(command.includes(':12:4'));
+    if (process.platform !== 'win32') {
+      const tokens = extractPlaywrightTerminalCommand(command)?.args;
+      assert.deepStrictEqual(tokens, ['test', '/tests/my \\[login\\]\\.spec\\.ts$:12:4', '--project', 'Desktop Chrome', '--grep', grep, '--headed']);
+    }
+  });
+
   test('matches complete literal tags, including punctuation, without matching longer tags', () => {
     for (const tag of ['@smoke', '@release.1', '@auth-api']) {
       const args = buildTagArguments('ui', tag, { cwd: '/ws' });

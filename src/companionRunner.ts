@@ -18,7 +18,7 @@ import {
 } from './core/companionLive';
 import { CompanionCliRunRequest, CompanionRunSummary } from './core/companionTypes';
 import { combineRunBatches } from './core/companionBatches';
-import { quoteForTerminal } from './core/terminalQuote';
+import { companionCommandPreview } from './core/runArguments';
 import { spawnCommand } from './executor';
 import { ExecutionDecorationsManager } from './executionDecorations';
 import { isMissingBrowserError } from './core/installCommands';
@@ -184,8 +184,6 @@ export class CompanionCliRunner implements vscode.Disposable {
     // --reporter replaces the project's reporters, including any configured HTML output.
     const useProjectReporters = request.kind === 'companion-run' && Boolean(target.configFile);
     const reporterArgs = useProjectReporters ? [] : [`--reporter=list,json,${this.reporterPath}`];
-    const commandPreview = (args: string[]) => quoteForTerminal(target.cli.executable,
-      [...target.cli.argsPrefix, ...args, ...reporterArgs]);
     const appendVisible = (text: string) => {
       if (!text || this.disposed) {
         return;
@@ -195,7 +193,6 @@ export class CompanionCliRunner implements vscode.Disposable {
       this.liveOutput.set(id, collectedOutput);
       this.output.append(id, text);
     };
-    appendVisible(`\x1b[2m${commandPreview(request.args)}\x1b[0m\n\n`);
     const publishLive = (next: CompanionRunSummary) => {
       if (next === currentBatch) {
         return;
@@ -257,15 +254,15 @@ export class CompanionCliRunner implements vscode.Disposable {
       let cancelled = false;
       let failedProcess = false;
       for (const [index, batch] of batches.entries()) {
+        const preview = companionCommandPreview(batch.args, target.cwd, target.workspaceFolder.uri.fsPath);
+        const scope = batches.length > 1 ? `\nScope ${index + 1}/${batches.length}: ` : '';
+        appendVisible(`${scope}\x1b[2m${preview}\x1b[0m\n\n`);
         batchOutput = '';
         queuedTests = batches.slice(index + 1).flatMap((batch) => batch.initialTests);
         if (request.batches?.length) {
           currentBatch = { ...baseSummary, total: batch.initialTests.length, tests: batch.initialTests,
             completedTests: 0, activeTests: 0, failures: [], passed: 0, failed: 0, skipped: 0, flaky: 0 };
           liveTracker = new CompanionLiveRunTracker(target.cwd, batch.initialTests);
-          if (batches.length > 1) {
-            appendVisible(`\nScope ${index + 1}/${batches.length}: ${commandPreview(batch.args)}\n`);
-          }
         }
         const resultFile = path.join(tempDirectory, `result-${index}.json`);
         const running = spawnCommand(target.cli, [...batch.args, ...reporterArgs], {

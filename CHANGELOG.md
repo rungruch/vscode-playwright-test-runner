@@ -1,5 +1,12 @@
 # Change Log
 
+## 5.0.3 - 2026-12-30
+
+- Show **Stopped** in CodeLens after cancelling a companion run.
+- Honor the reporters in your Playwright config so **Run Test** generates HTML reports when configured.
+- Show an `npx playwright test` preview in companion output and hide VS Code and internal reporter paths.
+- Update runtime and development dependencies.
+
 ## 5.0.2 - 2026-12-30
 
 - Refresh Test Explorer when a watcher reports a newly created directory without reporting the test files inside it.

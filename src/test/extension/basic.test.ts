@@ -195,6 +195,7 @@ suite('Playwright CodeLens Runner extension', () => {
       const result = api.runner.runs[0];
       assert.strictEqual(result.kind, 'rerun-failed');
       assert.strictEqual(result.status, 'passed');
+      assert.doesNotMatch(result.output ?? '', /companionReporter\.cjs|--reporter=list,json/);
       assert.strictEqual(result.total, 1);
       assert.deepStrictEqual(result.tests?.map(test => test.titlePath), [['foo', 'bar']]);
       assert.strictEqual(result.tests?.[0].line, 4);

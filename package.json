@@ -2,7 +2,7 @@
   "name": "playwright-codelens-runner",
   "displayName": "Playwright CodeLens Runner",
   "description": "Playwright CodeLens actions with companion CLI runs and scoped Inspector/UI commands",
-  "version": "5.0.2",
+  "version": "5.0.3",
   "publisher": "rungruch",
   "author": {
     "name": "rungruch"
@@ -1105,21 +1105,21 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/mocha": "^10.0.10",
-    "@types/node": "^26.6.3",
+    "@types/node": "^26.6.12",
     "@types/vscode": "1.125.0",
-    "@typescript/native": "npm:typescript@^7.0.2",
-    "@vscode/test-cli": "^0.0.15",
+    "@typescript/native": "npm:typescript@^7.1.2",
+    "@vscode/test-cli": "^0.0.16",
     "@vscode/test-electron": "^3.1.0",
-    "@vscode/vsce": "^4.0.0",
+    "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "eslint": "^10.11.0",
-    "knip": "^6.39.0",
+    "eslint": "^10.17.0",
+    "knip": "^6.59.0",
     "mocha": "^12.0.3",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "typescript-eslint": "^8.71.0"
+    "typescript-eslint": "^8.79.0"
   },
   "dependencies": {
-    "@babel/parser": "^8.0.4",
-    "cross-spawn": "^7.0.6"
+    "@babel/parser": "^8.1.9",
+    "cross-spawn": "^7.1.2"
   }
 }

@@ -67,7 +67,7 @@ function tokenizeCommand(command: string): string[] | undefined {
     } else if (!quote && /\s/.test(char)) {
       if (started) { args.push(token); token = ''; started = false; }
     } else if (char === '\\' && quote !== "'"
-      && (command[index + 1] === '"' || (!quote && /\s/.test(command[index + 1] ?? '')))) {
+      && (command[index + 1] === '"' || (!quote && /['\s]/.test(command[index + 1] ?? '')))) {
       token += command[++index];
       started = true;
     } else {

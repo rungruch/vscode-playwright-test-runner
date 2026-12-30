@@ -11,6 +11,8 @@ test('Run Test in CodeLens generates the configured HTML report alongside live r
   expect(await fs.readFile(report, 'utf8')).toContain('Playwright Test Report');
   await expect(page.locator('.terminal-wrapper')).toBeVisible();
   await expect(page.locator('.terminal-wrapper')).toContainText('Companion run passed: 1/1 passed');
+  await expect(page.locator('.terminal-wrapper')).toContainText(/npx[' ]+playwright[' ]+test[' ]+--config[' ]+playwright\.config\.cjs/);
+  await expect(page.locator('.terminal-wrapper')).not.toContainText(/Code Helper \(Plugin\)|cli\.js|companionReporter\.cjs/);
   await page.getByRole('treeitem', { name: /runner\.spec\.ts/ }).locator('.monaco-tl-twistie').click();
   const passed = page.getByRole('treeitem', { name: /UI passing test/ });
   await expect(passed).toContainText('Passed');

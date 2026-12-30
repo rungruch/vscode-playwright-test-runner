@@ -1,6 +1,7 @@
 import * as path from 'path';
 import { ForcedBrowser } from './inspectorBrowser';
 import { customRunControl, UpdateSourceMethod, validateWorkers, Workers } from './runControls';
+import { quoteForTerminal } from './terminalQuote';
 
 /** Builds Playwright CLI arguments for discovery and companion CLI tools. */
 
@@ -264,9 +265,33 @@ export function combineFilters(filters: string[]): string {
   return filters.map((f) => `(?:${f})`).join('|');
 }
 
+const PATH_SEPARATOR_PATTERN = '[/\\\\]';
+
+/** Show a standalone Playwright command without the extension host or its private reporters. */
+export function companionCommandPreview(args: readonly string[], cwd: string, workspace: string): string {
+  const preview = [...args];
+  let firstFile = 1;
+  if (preview[1] === '--config' && preview[2]) {
+    preview[2] = path.relative(cwd, preview[2]) || '.';
+    firstFile = 3;
+  }
+  // Playwright matches absolute paths. Use the workspace-relative suffix even
+  // when the config lives in a sibling directory and "../tests" would fail.
+  const prefix = playwrightFileFilter(workspace).slice(0, -1);
+  for (let i = firstFile; preview[i]?.startsWith('^'); i++) {
+    if (preview[i].startsWith(prefix + PATH_SEPARATOR_PATTERN)) {
+      preview[i] = preview[i].slice(prefix.length);
+    }
+    if (process.platform !== 'win32') {
+      preview[i] = preview[i].replaceAll(PATH_SEPARATOR_PATTERN, '/');
+    }
+  }
+  return quoteForTerminal('npx', ['playwright', ...preview]);
+}
+
 /** Playwright matches positional regexes against the entire absolute test path. */
 function playwrightFileFilter(file: string, cwd = process.cwd()): string {
   const absolute = path.isAbsolute(file) || path.win32.isAbsolute(file) ? file : path.resolve(cwd, file);
-  const portable = escapeRegExp(absolute.replaceAll('\\', '/')).replaceAll('/', '[/\\\\]');
+  const portable = escapeRegExp(absolute.replaceAll('\\', '/')).replaceAll('/', PATH_SEPARATOR_PATTERN);
   return `^${portable}$`;
 }
