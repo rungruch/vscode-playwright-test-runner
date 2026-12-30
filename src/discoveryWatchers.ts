@@ -35,7 +35,9 @@ export class DiscoveryWatchers implements vscode.Disposable {
 
   constructor(private readonly callbacks: WatchCallbacks) {
     const configWatcher = vscode.workspace.createFileSystemWatcher(PLAYWRIGHT_CONFIG_GLOB);
-    const packageWatcher = vscode.workspace.createFileSystemWatcher('**/{package.json,package-lock.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb}');
+    const packageWatcher = vscode.workspace.createFileSystemWatcher(
+      '**/{package.json,package-lock.json,npm-shrinkwrap.json,pnpm-lock.yaml,yarn.lock,bun.lock,bun.lockb,.pnp.cjs,.pnp.loader.mjs}',
+    );
     const packageChanged = (uri: vscode.Uri) => {
       if (!uri.fsPath.split(path.sep).some((part) => part === 'node_modules' || part === '.git')) {
         this.callbacks.refresh(uri.fsPath, true, true);

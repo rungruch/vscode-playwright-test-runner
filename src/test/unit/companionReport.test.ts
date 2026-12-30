@@ -1,6 +1,8 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import {
   isTitleMatch,
+  lookupRetainedTestStatus,
   lookupTestRunStatus,
   parseCompanionJsonReport,
   withParsedReport,
@@ -239,6 +241,66 @@ suite('lookupTestRunStatus', () => {
     assert.strictEqual(lookupTestRunStatus(undefined, false, '/ws/tests/auth.spec.ts', 10), undefined);
     assert.strictEqual(lookupTestRunStatus(finishedSummary, false, '/ws/tests/other.spec.ts', 10), undefined);
   });
+
+  const works = { file: '/ws/tests/example.spec.ts', line: 14, titlePath: ['auth', 'works'] };
+  const breaks = { ...works, line: 24, titlePath: ['auth', 'breaks'] };
+  const [passed, failed] = finishedSummary.tests!;
+  const rerun: CompanionRunSummary = {
+    ...finishedSummary, id: 'rerun', startedAt: 2000, status: 'passed', failures: [],
+    tests: [{ ...failed, status: 'passed', durationMs: 10 }],
+  };
+
+  test('retains untouched results and uses the latest matching run for output and duration', () => {
+    const history = [rerun, finishedSummary];
+    assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', () => false, works),
+      { runId: finishedSummary.id, result: { status: 'passed', durationMs: 42 } });
+    assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', () => false, breaks),
+      { runId: rerun.id, result: { status: 'passed', durationMs: 10 } });
+    assert.strictEqual(lookupRetainedTestStatus([rerun], 't1', () => false, works), undefined);
+    assert.strictEqual(lookupRetainedTestStatus([], 't1', () => false, works), undefined);
+  });
+
+  test('keeps the original failure while another test runs, ignoring other configs and declarations', () => {
+    const live = { ...rerun, status: 'running' as const, tests: [{ ...passed, status: 'running' as const }] };
+    const other = { ...rerun, id: 'other', targetId: 'other' };
+    const moved = { ...rerun, id: 'moved', tests: [{ ...rerun.tests![0], column: 12 }] };
+    const history = [other, moved, live, finishedSummary];
+    const isActive = (id: string) => id === live.id;
+    assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', isActive, works),
+      { runId: live.id, result: { status: 'running' } });
+    assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', isActive, { ...breaks, column: 1 }),
+      { runId: finishedSummary.id, result: { status: 'failed', durationMs: 95, failure: finishedSummary.failures[0] } });
+    assert.strictEqual(lookupRetainedTestStatus(history, 'missing', isActive, breaks), undefined);
+  });
+
+  test('never revives a stale result when the latest matching case is pending, skipped or interrupted', () => {
+    for (const status of ['running', 'cancelled', 'incomplete', 'passed'] as const) {
+      const current: CompanionRunSummary = { ...rerun, status,
+        tests: [{ ...passed, status: status === 'passed' ? 'skipped' : 'pending' }] };
+      assert.strictEqual(lookupRetainedTestStatus([current, finishedSummary], 't1', () => status === 'running', works), undefined);
+    }
+  });
+
+  test('combines generated cases using the newest result for each title at a shared declaration', () => {
+    const original = { ...finishedSummary, failures: [], tests: [passed, { ...failed, line: passed.line }] };
+    const latest = { ...rerun, tests: [{ ...rerun.tests![0], line: passed.line }] };
+    const query = { ...works, titlePaths: [works.titlePath, breaks.titlePath] };
+    assert.deepStrictEqual(lookupRetainedTestStatus([latest, original], 't1', () => false, query),
+      { runId: latest.id, result: { status: 'passed', durationMs: 52 } });
+    const flaky = { ...original, tests: [{ ...passed, status: 'flaky' as const }] };
+    assert.deepStrictEqual(lookupRetainedTestStatus([latest, flaky], 't1', () => false, query),
+      { runId: flaky.id, result: { status: 'flaky', durationMs: 52 } });
+  });
+
+  test('keeps legacy failure-only runs without borrowing a different case’s failure details', () => {
+    const legacy = { ...finishedSummary, tests: undefined };
+    assert.strictEqual(lookupRetainedTestStatus([legacy], 't1', () => false, breaks)?.result.failure,
+      legacy.failures[0]);
+    const otherCase = { ...finishedSummary, failures: [{ ...finishedSummary.failures[0], titlePath: ['other', 'breaks'] }] };
+    const match = lookupRetainedTestStatus([otherCase], 't1', () => false, breaks);
+    assert.strictEqual(match?.result.status, 'failed');
+    assert.strictEqual(match?.result.failure, undefined);
+  });
 });
 
 suite('withParsedReport', () => {
@@ -369,6 +431,22 @@ suite('withParsedReport', () => {
     assert.strictEqual(updated.tests?.[0].passedRuns, 1);
     assert.strictEqual(updated.tests?.[0].failedRuns, 0);
     assert.strictEqual(updated.tests?.[0].flakyRuns, 1);
+  });
+
+  test('resolves relative report roots from the run directory and trace attachments from cwd', () => {
+    const cwd = path.resolve('Project A');
+    const file = path.join(cwd, 'integration', 'case.spec.ts');
+    const live = { id: 'live', title: 'example', file, line: 3, status: 'running' as const };
+    const updated = withParsedReport({ ...runForParsedReport(), cwd, tests: [live] }, {
+      rootDir: 'integration', total: 1, passed: 0, failed: 1, skipped: 0, flaky: 0, durationMs: 12,
+      failures: [{ title: 'example', file: 'case.spec.ts', line: 3, message: 'failure' }],
+      tests: [{ ...live, id: 'reported', file: './case.spec.ts', status: 'failed', tracePaths: ['artifacts/trace.zip'] }],
+    });
+    assert.strictEqual(updated.tests?.length, 1);
+    assert.strictEqual(updated.tests?.[0].id, 'live');
+    assert.strictEqual(updated.tests?.[0].status, 'failed');
+    assert.strictEqual(updated.failures[0].file, file);
+    assert.deepStrictEqual(updated.tests?.[0].tracePaths, [path.join(cwd, 'artifacts', 'trace.zip')]);
   });
 
   test('reconciles rootDir-relative JSON paths with the existing live row', () => {

@@ -54,21 +54,40 @@ suite('companion execution UX regressions', () => {
     const saved = configuration.inspect<boolean>('executionDecorations.enabled')?.globalValue;
     await configuration.update('executionDecorations.enabled', true, vscode.ConfigurationTarget.Global);
     const document = await vscode.workspace.openTextDocument({ content: 'first\nsecond\nthird', language: 'typescript' });
+    const other = await vscode.workspace.openTextDocument({ content: 'unrelated', language: 'typescript' });
+    const insertLine = async (doc: vscode.TextDocument) => {
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(doc.uri, new vscode.Position(0, 0), 'inserted\n');
+      assert.ok(await vscode.workspace.applyEdit(edit));
+    };
     const visible = new vscode.EventEmitter<readonly vscode.TextEditor[]>();
     const decorations = new Map<string, readonly vscode.DecorationOptions[]>();
+    let writes = 0;
     const editor = { document, setDecorations: (type: vscode.TextEditorDecorationType, values: vscode.DecorationOptions[]) => {
+      writes++;
       decorations.set(type.key, values);
     } } as unknown as vscode.TextEditor;
+    let otherWrites = 0;
+    const otherEditor = { document: other, setDecorations: (_type: vscode.TextEditorDecorationType, values: vscode.DecorationOptions[]) => {
+      otherWrites++;
+      assert.strictEqual(values.length, 0, 'steps received after editing must stay hidden');
+    } } as unknown as vscode.TextEditor;
     let nextType = 0;
-    const manager = new ExecutionDecorationsManager({ visibleTextEditors: [editor],
+    const manager = new ExecutionDecorationsManager({ visibleTextEditors: [editor, otherEditor],
       onDidChangeVisibleTextEditors: visible.event,
       createTextEditorDecorationType: () => ({ key: String(nextType++), dispose: () => undefined }) as vscode.TextEditorDecorationType,
     });
     const first: LiveStepState = { file: document.uri.fsPath, line: 1, count: 1 };
     const second: LiveStepState = { ...first, line: 2 };
     try {
+      await insertLine(other);
+      assert.strictEqual(writes + otherWrites, 0, 'idle edits do not touch the editors');
       manager.beginRun('first');
       manager.updateSteps('first', [first], []);
+      const before = writes + otherWrites;
+      await insertLine(other);
+      assert.strictEqual(writes + otherWrites, before, 'unrelated edits do not repaint live steps');
+      manager.updateSteps('first', [first, { ...first, file: other.uri.fsPath }], []);
       manager.beginRun('second');
       manager.updateSteps('second', [second], []);
       assert.strictEqual(decorations.get('0')?.length, 2);
@@ -76,9 +95,12 @@ suite('companion execution UX regressions', () => {
       manager.finishRun('first');
       assert.strictEqual(decorations.get('0')?.[0].range.start.line, 1, 'another run remains active');
       assert.strictEqual(decorations.get('1')?.length, 1);
-      const edit = new vscode.WorkspaceEdit();
-      edit.insert(document.uri, new vscode.Position(0, 0), 'inserted\n');
-      assert.ok(await vscode.workspace.applyEdit(edit));
+      const unchanged = otherWrites;
+      await insertLine(document);
+      assert.strictEqual(otherWrites, unchanged, 'only clear the edited file');
+      const cleared = writes;
+      await insertLine(document);
+      assert.strictEqual(writes, cleared, 'clear stale lines just once');
       manager.updateSteps('second', [second], [{ ...second, durationMs: 10 }]);
       visible.fire([editor]);
       assert.strictEqual(decorations.get('0')?.length, 0);

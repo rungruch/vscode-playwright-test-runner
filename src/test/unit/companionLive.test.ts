@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import {
   CompanionLiveRunTracker,
   CompanionReporterEvent,
@@ -32,6 +33,17 @@ suite('companion live reporter events', () => {
       planEvent([testCase]), endEvent(testCase, 'passed', 'unexpected'),
     ], 1);
     assert.strictEqual(unexpected.failed, 1);
+  });
+
+  test('keeps one live row for rooted and relative project paths on the run drive', () => {
+    const cwd = path.sep === '\\' ? 'R:\\workspace' : '/workspace';
+    const tracker = new CompanionLiveRunTracker(cwd);
+    const first = reporterTest('chromium-id', 5);
+    const second = { ...first, id: 'firefox-id', project: 'firefox', file: 'tests/./example.spec.ts' };
+    const snapshot = tracker.apply({ ...runSummary(2), cwd }, [planEvent([first, second])], 1);
+    assert.strictEqual(snapshot.tests?.length, 1);
+    assert.strictEqual(snapshot.tests?.[0].file, path.join(cwd, 'tests', 'example.spec.ts'));
+    assert.strictEqual(snapshot.tests?.[0].totalRuns, 2);
   });
 
   test('ingests every event without materializing until the next snapshot', () => {

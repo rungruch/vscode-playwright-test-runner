@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'url';
-import { PackageManager, detectPackageManager, findLocalPlaywrightCli, findPnpFiles } from './packageManager';
+import { PackageManager, PnpFiles, detectPackageManager, findLocalPlaywrightCli, findPnpFiles } from './packageManager';
 
 /**
  * A fully structured command: executable plus argv prefix. The runner always
@@ -32,6 +32,18 @@ export interface EnvironmentForCliOptions {
   workspaceFolder?: string;
 }
 
+// Discovery replaces the target and its command on package/lockfile rescans.
+// Keep negative results too, and respect the terminal's workspace boundary.
+const pnpByCommand = new WeakMap<CliCommand, { cwd: string; stop?: string; files?: PnpFiles }>();
+
+function pnpForCli(cli: CliCommand, cwd: string, stop?: string): PnpFiles | undefined {
+  const cached = pnpByCommand.get(cli);
+  if (cached?.cwd === cwd && cached.stop === stop) { return cached.files; }
+  const files = findPnpFiles(cwd, stop);
+  pnpByCommand.set(cli, { cwd, stop, files });
+  return files;
+}
+
 /**
  * Adds the runtime environment required by locally installed CLI entry points
  * and Yarn PnP (.pnp.cjs / .pnp.loader.mjs) configurations.
@@ -48,7 +60,7 @@ export function environmentForCli(
     result.ELECTRON_RUN_AS_NODE = '1';
   }
   if (options?.cwd) {
-    const pnp = findPnpFiles(options.cwd, options.workspaceFolder);
+    const pnp = pnpForCli(cli, options.cwd, options.workspaceFolder);
     if (pnp) {
       let nodeOptions = result.NODE_OPTIONS ?? '';
       if (pnp.pnpCjs && !nodeOptions.includes(pnp.pnpCjs)) {

@@ -17,7 +17,7 @@ suite('discoveryParser', () => {
   test('parses a minimal empty report', () => {
     const model = parseDiscoveryOutput(report(), BASE);
     assert.strictEqual(model.id, BASE.id);
-    assert.strictEqual(model.rootDir, path.normalize('/ws'));
+    assert.strictEqual(model.rootDir, path.resolve(BASE.cwd));
     assert.deepStrictEqual(model.projects, ['chromium', 'firefox']);
     assert.deepStrictEqual(model.files, []);
     assert.deepStrictEqual(model.errors, []);
@@ -278,6 +278,14 @@ suite('discoveryParser', () => {
     assert.strictEqual(parsed?.config?.rootDir, '/ws');
   });
 
+  test('recognizes the report among leading and trailing config logs and escaped braces', () => {
+    const message = 'value "}" and \\{ in a title';
+    const stdout = 'dotenv { loading }\n{"debug":true}\n' + report({ errors: [{ message }] }) + '\ncleanup {"ok":true}';
+    assert.deepStrictEqual(parseDiscoveryOutput(stdout, BASE).errors, [message]);
+    assert.deepStrictEqual(parseDiscoveryOutput(stdout, BASE, 'file').errors, ['Playwright did not produce a JSON report.']);
+    assert.strictEqual(extractJson('{"debug":true}\n' + '{"suites":['.repeat(2000)), undefined);
+  });
+
   test('extractJson returns undefined for garbage', () => {
     assert.strictEqual(extractJson('hello world'), undefined);
     assert.strictEqual(extractJson(''), undefined);
@@ -302,11 +310,29 @@ suite('discoveryParser', () => {
     assert.deepStrictEqual(model.structuredErrors?.[0], {
       message: 'SyntaxError: Unexpected token',
       location: {
-        file: path.normalize('/ws/tests/broken.spec.ts'),
+        file: path.resolve(BASE.cwd, 'tests/broken.spec.ts'),
         line: 12,
         column: 5,
       },
     });
+  });
+
+  test('resolves a relative report root and diagnostics against the owning workspace', () => {
+    const cwd = path.resolve('Project A');
+    const model = parseDiscoveryOutput(report({
+      config: { rootDir: 'integration' },
+      errors: [{ message: 'bad syntax', location: { file: 'cases/broken.spec.ts', line: 8, column: 2 } }],
+    }), { ...BASE, cwd });
+    assert.strictEqual(model.rootDir, path.join(cwd, 'integration'));
+    assert.strictEqual(model.structuredErrors?.[0].location?.file, path.join(cwd, 'integration', 'cases', 'broken.spec.ts'));
+  });
+
+  test('retains the complete native path in both diagnostic formats, including spaces and drive letters', () => {
+    const rootDir = path.resolve('unrelated');
+    const file = path.resolve('Project A', 'tests (e2e)', 'broken.spec.ts');
+    const expected = { file, line: 13, column: 7 };
+    assert.deepStrictEqual(parseErrorLocation(`SyntaxError: ${file}: Unexpected token (13:7)`, { rootDir }), expected);
+    assert.deepStrictEqual(parseErrorLocation(`Error: ${file}:13:7`, { rootDir }), expected);
   });
 
   test('parseErrorLocation extracts coordinates from syntax error messages', () => {
@@ -315,7 +341,7 @@ suite('discoveryParser', () => {
       { rootDir: '/ws' },
     );
     assert.deepStrictEqual(loc1, {
-      file: path.normalize('/ws/tests/test.spec.ts'),
+      file: path.resolve(BASE.cwd, 'tests/test.spec.ts'),
       line: 5,
       column: 8,
     });
@@ -325,7 +351,7 @@ suite('discoveryParser', () => {
       { rootDir: '/ws' },
     );
     assert.deepStrictEqual(loc2, {
-      file: path.normalize('/ws/tests/example.spec.ts'),
+      file: path.resolve(BASE.cwd, 'tests/example.spec.ts'),
       line: 15,
       column: 3,
     });

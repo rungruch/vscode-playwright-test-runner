@@ -145,14 +145,15 @@ export class SourceTestIndex<T> {
     if (!file) { return ''; }
     let resolved = this.resolvedFiles.get(file);
     if (resolved === undefined) {
-      resolved = path.isAbsolute(file) ? path.normalize(file) : path.resolve(this.cwd, file);
+      // On Windows a rooted path like /tests/a.ts is absolute but still needs the run's drive.
+      resolved = path.resolve(this.cwd, file);
       this.resolvedFiles.set(file, resolved);
     }
     return resolved;
   }
 }
 
-function sameTitlePath(a: readonly string[], b: readonly string[]): boolean {
+export function sameTitlePath(a: readonly string[], b: readonly string[]): boolean {
   if (a === b) {
     return true;
   }

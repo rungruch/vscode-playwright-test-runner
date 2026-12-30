@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { DiscoveredConfig } from './model';
+import { DiscoveredConfig, DiscoveredFile } from './model';
 
 export interface DiscoveryDiagnostics {
   targetId: string;
@@ -37,6 +37,7 @@ export class DiscoveryCache {
     this.projectMetadata.set(targetId, model.projects);
     const key = discoveryKey(targetId, file);
     (file ? this.files : this.inventories).set(key, model);
+    if (file) { this.touchFile(key); }
     if (error) { this.errors.set(key, error); } else { this.errors.delete(key); }
   }
 
@@ -97,6 +98,22 @@ export class DiscoveryCache {
     }
   }
 
+  /** Hide the stale inventory while keeping other files from the same config warm. */
+  invalidateFile(targetId: string, file: string): void {
+    this.inventories.delete(targetId);
+    this.latestDiagnosticKeys.delete(targetId);
+    this.diagnostics.delete(targetId);
+    this.errors.delete(targetId);
+    this.dropFile(discoveryKey(targetId, file));
+  }
+
+  private dropFile(key: string): void {
+    this.fileAccess.delete(key);
+    this.files.delete(key);
+    this.errors.delete(key);
+    this.diagnostics.delete(key);
+  }
+
   private touchFile(key: string): void {
     if (this.files.has(key) || this.errors.has(key) || this.diagnostics.has(key)) {
       this.fileAccess.delete(key);
@@ -109,10 +126,7 @@ export class DiscoveryCache {
       targetIdFromDiscoveryKey(key) === targetId && !open.has(key.slice(key.indexOf('\0') + 1))
     ));
     for (const key of inactive.slice(0, Math.max(0, inactive.length - 128))) {
-      this.fileAccess.delete(key);
-      this.files.delete(key);
-      this.errors.delete(key);
-      this.diagnostics.delete(key);
+      this.dropFile(key);
     }
   }
 }
@@ -126,16 +140,37 @@ export function targetIdFromDiscoveryKey(key: string): string {
   return separator === -1 ? key : key.slice(0, separator);
 }
 
-const modelFiles = new WeakMap<DiscoveredConfig, Set<string>>();
+const modelFiles = new WeakMap<DiscoveredConfig, Map<string, DiscoveredFile>>();
 
-export function modelContainsFile(model: DiscoveredConfig | undefined, normalizedFile: string): boolean {
-  if (!model) {
-    return false;
-  }
+function indexedFile(model: DiscoveredConfig, normalizedFile: string): DiscoveredFile | undefined {
   let files = modelFiles.get(model);
   if (!files) {
-    files = new Set(model.files.map((file) => path.normalize(file.file)));
+    files = new Map(model.files.map((file) => [path.normalize(file.file), file]));
     modelFiles.set(model, files);
   }
-  return files.has(normalizedFile);
+  return files.get(normalizedFile);
+}
+
+export function modelContainsFile(model: DiscoveredConfig | undefined, normalizedFile: string): boolean {
+  return Boolean(model && indexedFile(model, normalizedFile));
+}
+
+export function scopeInventory(model: DiscoveredConfig, file: string): DiscoveredConfig {
+  const entry = indexedFile(model, path.normalize(file));
+  return { ...model, files: entry ? [entry] : [] };
+}
+
+/** Only an unambiguous, successful file report can replace part of a complete inventory. */
+export function patchInventory(base: DiscoveredConfig, file: string, report: DiscoveredConfig): DiscoveredConfig | undefined {
+  const previous = indexedFile(base, file);
+  if (!previous || base.errors.length || report.errors.length || report.id !== base.id || report.rootDir !== base.rootDir
+    || report.files.length > 1 || report.files.some((entry) => entry.file !== file)
+    || JSON.stringify(report.projects) !== JSON.stringify(base.projects)
+    || JSON.stringify(report.testDirs) !== JSON.stringify(base.testDirs)) {
+    return undefined;
+  }
+  // Keep old snapshots (and their lookup indexes) immutable. An empty report removes the file.
+  const files = base.files.slice();
+  files.splice(files.indexOf(previous), 1, ...report.files);
+  return { ...base, files };
 }

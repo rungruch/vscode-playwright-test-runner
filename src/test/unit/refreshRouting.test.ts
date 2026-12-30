@@ -23,6 +23,13 @@ suite('refreshRouting', () => {
     );
   });
 
+  test('does not invalidate siblings before a new config is discovered or after it is removed', () => {
+    const file = '/workspace/playwright.extra.config.ts';
+    assert.deepStrictEqual(targetsForChangedPath([ROOT, NESTED], file, true), []);
+    const added = { ...ROOT, configFile: file, id: 'extra' };
+    assert.deepStrictEqual(targetsForChangedPath([ROOT, NESTED, added], file, true), [added]);
+  });
+
   test('refreshes all same-directory configs for an ambiguous test file', () => {
     const alternate = { configDir: '/workspace', configFile: '/workspace/custom.config.ts', id: 'alternate' };
     assert.deepStrictEqual(

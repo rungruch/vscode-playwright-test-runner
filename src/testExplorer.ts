@@ -48,6 +48,8 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
   private startupError: string | undefined;
   private disposed = false;
   private readonly resultProjector = new ExplorerResultProjector();
+  private resultNodes: ExplorerNode[] = [];
+  private lastHasActiveRun: boolean | undefined;
   private results = new Map<string, ExplorerResult>();
   private readonly view: vscode.TreeView<ExplorerElement>;
   private configChoice: string | undefined;
@@ -115,8 +117,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
   async selectConfig(targetId: string | undefined): Promise<void> {
     if (targetId && !this.states.has(targetId)) { return; }
     this.configChoice = targetId ?? ALL_CONFIGS;
-    this.emitter.fire(undefined);
-    this.browseEmitter.fire(this.browseState);
+    this.refreshBrowse();
     await this.context.workspaceState.update(CONFIG_STATE_KEY, this.configChoice);
   }
 
@@ -142,8 +143,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
       if (this.disposed || query === this.query) { return; }
       this.browseSelectionId = this.view.selection[0]?.id ?? this.browseSelectionId;
       this.query = query;
-      this.emitter.fire(undefined);
-      this.browseEmitter.fire(this.browseState);
+      this.refreshBrowse();
       if (this.browseSelectionId) {
         const find = (nodes: ExplorerElement[], hidden = false): ExplorerElement | undefined => {
           for (const node of nodes) {
@@ -402,7 +402,7 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
       this.configChoice = this.sortedStates()[0].target.id;
       void this.context.workspaceState.update(CONFIG_STATE_KEY, this.configChoice);
     }
-    this.refreshResults();
+    this.refreshBrowse();
   }
 
   private sortedStates(): InventoryState[] {
@@ -436,26 +436,40 @@ export class PlaywrightTestExplorer implements vscode.TreeDataProvider<ExplorerE
       state.error = event.error;
       state.refreshing = false;
     }
+    this.refreshBrowse();
+  }
+
+  private refreshBrowse(): void {
+    if (this.disposed) { return; }
+    const selected = this.states.get(this.configChoice ?? '');
+    // Keep complete suite totals under search, but skip configs outside the tree.
+    this.resultNodes = selected?.nodes ?? this.shownStates().flatMap(state => state.nodes);
     this.refreshResults();
+    this.browseEmitter.fire(this.browseState);
   }
 
   private refreshResults(): void {
     if (this.disposed) { return; }
     const enabled = new Settings().sidebarRunsEnabled;
-    this.results = this.resultProjector.project([...this.states.values()].flatMap((state) => state.nodes), enabled ? this.runner.runs : []);
+    this.results = this.resultProjector.project(this.resultNodes, enabled ? this.runner.runs : []);
     const latest = enabled ? this.runner.latestRun : undefined;
     const active = enabled ? this.runner.runs.filter((run) => run.status === 'running') : [];
-    this.view.message = active.length ? `${active.length} run${active.length > 1 ? 's' : ''} in progress · ${active.reduce((sum, run) => sum + (run.completedTests ?? 0), 0)}/${active.reduce((sum, run) => sum + run.total, 0)} completed`
+    const message = active.length ? `${active.length} run${active.length > 1 ? 's' : ''} in progress · ${active.reduce((sum, run) => sum + (run.completedTests ?? 0), 0)}/${active.reduce((sum, run) => sum + run.total, 0)} completed`
       : latest ? `Last run ${latest.status} · ${latest.passed} passed · ${latest.failed} failed · ${latest.flaky} flaky · ${latest.skipped} skipped` : undefined;
-    void vscode.commands.executeCommand('setContext', 'playwrightCodeLensRunner.hasActiveRun', active.length > 0);
+    if (message !== this.view.message) { this.view.message = message; }
+    const hasActiveRun = active.length > 0;
+    if (hasActiveRun !== this.lastHasActiveRun) {
+      this.lastHasActiveRun = hasActiveRun;
+      void vscode.commands.executeCommand('setContext', 'playwrightCodeLensRunner.hasActiveRun', hasActiveRun);
+    }
     this.emitter.fire(undefined);
-    this.browseEmitter.fire(this.browseState);
   }
 
   dispose(): void {
     this.disposed = true;
     if (this.searchTimer) { clearTimeout(this.searchTimer); }
     this.states.clear();
+    this.resultNodes = [];
     for (const disposable of this.disposables) {
       disposable.dispose();
     }

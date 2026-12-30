@@ -65,7 +65,15 @@ export function isTestFile(fsPath: string): boolean {
   return /\.(test|spec)\.(js|jsx|ts|tsx|mts|cts|mjs|cjs)$/.test(fsPath);
 }
 
+// Package changes rebuild RunTarget objects even when their stable IDs are unchanged.
+const configlessProjects = new WeakMap<RunTarget, boolean>();
+
 /** Configured targets remain visible even when their installation is broken. */
 export function isInventoryTarget(target: RunTarget): boolean {
-  return Boolean(target.configFile || target.cli.source === 'explicit' || hasPlaywrightTest(target.cwd));
+  if (target.configFile || target.cli.source === 'explicit') { return true; }
+  const cached = configlessProjects.get(target);
+  if (cached !== undefined) { return cached; }
+  const installed = hasPlaywrightTest(target.cwd);
+  configlessProjects.set(target, installed);
+  return installed;
 }

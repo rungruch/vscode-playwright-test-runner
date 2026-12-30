@@ -14,9 +14,9 @@ export class PlaywrightDiagnosticsManager implements vscode.Disposable {
     this.disposables.push(
       this.collection,
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (event.document.uri.scheme === 'file') {
-          // Clear squigglies when editing begins so stale error ranges don't persist
-          this.collection.delete(event.document.uri);
+        const uri = event.document.uri;
+        if (event.contentChanges.length && uri.scheme === 'file' && this.collection.has(uri)) {
+          this.clearForFile(uri);
         }
       }),
     );

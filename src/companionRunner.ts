@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { CompanionOutput } from './companionOutput';
 import {
-  lookupTestRunStatus,
+  lookupRetainedTestStatus,
   parseCompanionJsonReport,
   TestRunStatus,
   withParsedReport,
@@ -96,9 +96,12 @@ export class CompanionCliRunner implements vscode.Disposable {
     targetId?: string,
     column?: number,
     titlePaths?: string[][],
-  ): TestRunStatus | undefined {
-    const run = targetId ? this.history.find((run) => run.targetId === targetId) : this.latest;
-    return lookupTestRunStatus(run, Boolean(run && this.active.has(run.id)), file, line, titlePath, column, titlePaths);
+  ): (TestRunStatus & { runId: string }) | undefined {
+    const owner = targetId ?? this.latest?.targetId;
+    if (!owner) { return undefined; }
+    const match = lookupRetainedTestStatus(this.history, owner, id => this.active.has(id),
+      { file, line, titlePath, column, titlePaths });
+    return match && { ...match.result, runId: match.runId };
   }
 
   async clearRuns(): Promise<void> {
@@ -194,7 +197,6 @@ export class CompanionCliRunner implements vscode.Disposable {
       currentBatch = next;
       summary = { ...combineRunBatches(baseSummary, completedBatches, next, queuedTests), output: collectedOutput };
       this.updateSummary(summary, settings.sidebarHistorySize);
-      this.publish(summary);
     };
     let liveTimer: NodeJS.Timeout | undefined;
     const clearLiveTimer = () => {
@@ -395,9 +397,6 @@ export class CompanionCliRunner implements vscode.Disposable {
     for (const runId of this.runTargets.keys()) {
       if (!this.history.some((run) => run.id === runId)) { this.runTargets.delete(runId); }
     }
-  }
-
-  private publish(summary: CompanionRunSummary): void {
     if (this.disposed) {
       return;
     }
@@ -405,13 +404,14 @@ export class CompanionCliRunner implements vscode.Disposable {
     this.testsEmitter.fire({
       runId: summary.id,
       targetId: summary.targetId,
-      files: [...new Set([...(summary.tests ?? []).flatMap((test) => test.file ? [test.file] : []), ...summary.selection.files])],
+      // Evicting a run can remove lenses in files outside the new run's selection.
+      files: this.history.length < updated.length ? undefined
+        : [...new Set([...(summary.tests ?? []).flatMap((test) => test.file ? [test.file] : []), ...summary.selection.files])],
     });
   }
 
   private persist(summary: CompanionRunSummary, maxHistory: number = 3): Promise<void> {
     this.updateSummary(summary, maxHistory);
-    this.publish(summary);
     return this.persistState();
   }
 

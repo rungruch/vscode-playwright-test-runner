@@ -29,13 +29,14 @@ export class PlaywrightCodeLensProvider implements vscode.CodeLensProvider, vsco
     model?: DiscoveredConfig;
     selections?: EditorTestSelection[];
   }>();
-  private readonly ownership = new Map<string, Promise<RunTarget | undefined>>();
+  private readonly ownership = new Map<string, { targetId: string; revision: number }>();
 
   constructor(
     private readonly discovery: DiscoveryService,
     private readonly runner?: CompanionCliRunner,
   ) {
     this.disposables.push(
+      this.discovery.onDidChangeTargets(() => this.ownership.clear()),
       this.discovery.onDidDiscover((event) => {
         if (!event.scopeFile || this.documents.has(vscode.Uri.file(event.scopeFile).toString())) {
           this.emitter.fire();
@@ -43,10 +44,12 @@ export class PlaywrightCodeLensProvider implements vscode.CodeLensProvider, vsco
       }),
       vscode.workspace.onDidCloseTextDocument((document) => {
         this.documents.delete(document.uri.toString());
+        this.ownership.delete(document.uri.toString());
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration(`${SETTINGS_NAMESPACE}.codeLens`)) {
           this.documents.clear();
+          this.ownership.clear();
           this.emitter.fire();
         }
       }),
@@ -102,14 +105,8 @@ export class PlaywrightCodeLensProvider implements vscode.CodeLensProvider, vsco
     if (source === 'ast' && model?.files.length === 0) {
       return [];
     }
-    if (settings.codeLensFastStaticDiscovery && !this.ownership.has(uri)) {
-      const task = this.discovery.resolveTargetForFile(document.uri.fsPath, { prompt: false }).catch(() => undefined);
-      this.ownership.set(uri, task);
-      void task.finally(() => {
-        if (this.ownership.get(uri) === task) {
-          this.ownership.delete(uri);
-        }
-      });
+    if (settings.codeLensFastStaticDiscovery) {
+      this.verifyOwnership(uri, document.uri.fsPath, target.id);
     }
     if (cached.model !== model) {
       cached.model = model;
@@ -140,11 +137,24 @@ export class PlaywrightCodeLensProvider implements vscode.CodeLensProvider, vsco
     return lenses;
   }
 
+  private verifyOwnership(uri: string, file: string, targetId: string): void {
+    const revision = this.discovery.revisionFor(targetId);
+    const current = this.ownership.get(uri);
+    if (current?.targetId === targetId && current.revision === revision) { return; }
+    // Share pending checks and keep successful checks across live result updates.
+    const check = { targetId, revision };
+    this.ownership.set(uri, check);
+    void this.discovery.resolveTargetForFile(file, { prompt: false }).catch(() => undefined).then(owner => {
+      if (!owner && this.ownership.get(uri) === check) { this.ownership.delete(uri); }
+    });
+  }
+
   dispose(): void {
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
     this.documents.clear();
+    this.ownership.clear();
     this.emitter.dispose();
   }
 }
@@ -159,41 +169,33 @@ function addTestStatusLens(
   if (!runner) {
     return;
   }
-  const statusInfo = runner.testStatusFor(selection.file, selection.position.line, selection.titlePath, selection.targetId, selection.position.character + 1, selection.titlePaths);
+  const statusInfo = runner.testStatusFor(selection.file, selection.position.line, selection.titlePath, selection.targetId,
+    selection.columnMissing ? undefined : selection.position.character + 1, selection.titlePaths);
   if (!statusInfo) {
     return;
   }
 
-  if (statusInfo.status === 'running' && settings.codeLensShowRunningStatus) {
-    lenses.push(new vscode.CodeLens(range, {
-      title: '$(sync~spin) Running…',
-      command: 'playwrightCodeLensRunner.showCompanionOutput',
-    }));
-  } else if (statusInfo.status === 'passed' && settings.codeLensShowLastRunStatus) {
-    const duration = statusInfo.durationMs !== undefined ? ` (${formatDuration(statusInfo.durationMs)})` : '';
-    lenses.push(new vscode.CodeLens(range, {
-      title: `$(pass) Passed${duration}`,
-      command: 'playwrightCodeLensRunner.showCompanionOutput',
-    }));
-  } else if (statusInfo.status === 'failed' && settings.codeLensShowLastRunStatus) {
-    if (statusInfo.failure) {
-      lenses.push(new vscode.CodeLens(range, {
-        title: '$(error) Failed (view failure)',
-        command: 'playwrightCodeLensRunner.openFailure',
-        arguments: [statusInfo.failure],
-      }));
-    } else {
-      lenses.push(new vscode.CodeLens(range, {
-        title: '$(error) Failed',
-        command: 'playwrightCodeLensRunner.showCompanionOutput',
-      }));
-    }
-  } else if (statusInfo.status === 'flaky' && settings.codeLensShowLastRunStatus) {
-    lenses.push(new vscode.CodeLens(range, {
-      title: '$(warning) Flaky',
-      command: 'playwrightCodeLensRunner.showCompanionOutput',
-    }));
+  const { status, durationMs, failure, runId } = statusInfo;
+  if (status === 'running' ? !settings.codeLensShowRunningStatus : !settings.codeLensShowLastRunStatus) {
+    return;
   }
+  if (status === 'failed' && failure) {
+    lenses.push(new vscode.CodeLens(range, {
+      title: '$(error) Failed (view failure)',
+      command: 'playwrightCodeLensRunner.openFailure',
+      arguments: [failure],
+    }));
+    return;
+  }
+  const title = {
+    running: '$(sync~spin) Running…',
+    passed: durationMs !== undefined ? `$(pass) Passed (${formatDuration(durationMs)})` : '$(pass) Passed',
+    failed: '$(error) Failed',
+    flaky: '$(warning) Flaky',
+  }[status];
+  lenses.push(new vscode.CodeLens(range, {
+    title, command: 'playwrightCodeLensRunner.showCompanionOutput', arguments: [runId],
+  }));
 }
 
 function formatDuration(ms: number): string {

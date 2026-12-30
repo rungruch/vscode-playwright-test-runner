@@ -8,6 +8,20 @@ suite('source test index', () => {
   const declaration = { file, line: 10, column: 3 };
   const item = (name: string) => ({ ...declaration, title: `suite › ${name}`, titlePath: ['suite', name] });
 
+  test('matches rooted, relative and fully qualified aliases without crossing workspace drives', () => {
+    // On Windows the run may be on a different drive from the extension host.
+    const root = path.sep === '\\' ? 'R:\\' : '/';
+    const workspace = path.join(root, 'workspace');
+    const index = new SourceTestIndex<SourceTestIdentity>((test) => test, workspace);
+    const source = { ...item('alias'), file: '/workspace/tests/generated.spec.ts' };
+    index.add(source);
+    assert.strictEqual(index.find(item('alias')), source);
+    assert.strictEqual(index.find({ ...source, file: path.join(workspace, file) }), source);
+    assert.deepStrictEqual(index.atLocation({ ...source, file: './tests/generated.spec.ts' }), [source]);
+    const other = path.sep === '\\' ? 'S:\\workspace' : '/other/workspace';
+    assert.strictEqual(index.find({ ...source, file: path.join(other, file) }), undefined);
+  });
+
   for (const count of [4, 2000]) {
     test(`keeps structured titles and unambiguous legacy fallbacks with ${count} cases per line`, () => {
       const entries: SourceTestIdentity[] = Array.from({ length: count }, (_, i) => item(`case ${i}`));

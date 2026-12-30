@@ -71,6 +71,8 @@ For example:
 
 Run actions in CodeLens, Test Explorer, the Command Palette, and editor menus all use the selected Playwright CLI config. Existing custom `companionRun` CodeLens entries remain aliases for `run`; including both produces one Run action.
 
+CodeLens shows each test’s latest result from the selected config’s retained run history. Rerunning one test keeps the results of untouched tests. Click a status to open the corresponding run output or jump to the recorded failure. Clearing history or reaching the history limit removes results whose runs are no longer retained.
+
 Loop-generated tests remain one source declaration and appear as separate Test Explorer entries. A Run action selects one exact case. **Cases (N)…** lets you choose one exact case for Inspector or UI, combining the declaration line with file- and title-boundary-aware filtering.
 
 | Action | Execution owner | Result location |
@@ -187,7 +189,7 @@ Run, Flake Lab, Inspector, and scoped Playwright UI actions save the selected te
 
 The **CLI Config** file lens can start with a provisional target. Background discovery resolves ownership noninteractively: it revalidates a remembered choice, otherwise selects a deterministic config whose Playwright discovery owns the file. Use **Select CLI Config for File** to choose another overlapping config and remember it for that file. Configs may own sibling directories or tests in another workspace root; they do not need to be ancestors of the test file.
 
-Saved and externally changed test files invalidate affected targets’ test data, retain CLI-version metadata, and refresh changed or visible files after a short debounce. Full inventories are rebuilt for explicit refreshes, config changes, or commands that need them. Known persisted or discovered owners are refreshed together, including sibling and cross-root layouts. File discovery retains open documents and up to 128 inactive entries per target; explicit Retry rechecks the CLI version.
+After a short debounce, saving or externally editing one known `.spec.*` or `.test.*` file refreshes just that file in each affected config’s Test Explorer inventory. CodeLens shares the result. Changes to watched helpers, multiple files, or configs trigger a full list for each affected config. Discovery also falls back to a full list if the file report is incomplete or inconsistent with the inventory. Known owners include sibling and cross-root configs. File changes retain the CLI version and explicit Retry checks it again. File discovery retains open documents and up to 128 inactive entries per target.
 
 For imported fixtures, helpers, or generated-case data, set narrow workspace-relative `discovery.watchPatterns`, for example `["tests/fixtures/**/*.ts", "test-data/**/*.json"]`. Matching saves and external creates, changes, or deletes invalidate discovery and rebuild all config inventories after the debounce, retaining CLI version metadata. Patterns default to `[]` so large repositories control this extra work.
 

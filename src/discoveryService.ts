@@ -10,12 +10,12 @@ import { buildDiscoveryArguments } from './core/runArguments';
 import { parseDiscoveryOutput } from './core/discoveryParser';
 import { DiscoveredConfig } from './core/model';
 import { targetsForChangedPath } from './core/refreshRouting';
-import { DiscoveryCache, DiscoveryDiagnostics, discoveryKey, modelContainsFile } from './core/discoveryCache';
-import { DiscoveryScheduler, runWithConcurrency } from './discoveryScheduler';
+import { DiscoveryCache, DiscoveryDiagnostics, discoveryKey, modelContainsFile, patchInventory, scopeInventory } from './core/discoveryCache';
+import { DiscoveryScheduler, runWithConcurrency, waitForCaller } from './discoveryScheduler';
 import { isSupportedPlaywrightVersion } from './core/version';
-import { discoverRunTargets, isInventoryTarget } from './configDiscovery';
+import { discoverRunTargets, isInventoryTarget, isTestFile } from './configDiscovery';
 import { DiscoveryWatchers } from './discoveryWatchers';
-import { spawnCommand } from './executor';
+import { runDiscoveryCommand } from './discoveryCommand';
 import { RunTarget } from './runTarget';
 import { Settings } from './settings';
 
@@ -31,6 +31,14 @@ export interface TargetDiscovery {
   scopeFile?: string;
   /** The previous complete inventory is now stale, regardless of scope. */
   invalidated?: boolean;
+}
+
+/** One debounced refresh owns the inventory until it finishes or a newer change supersedes it. */
+class SaveRefresh {
+  finish!: () => void;
+  readonly settled = new Promise<void>((resolve) => { this.finish = resolve; });
+
+  constructor(readonly patch?: { file: string; base: DiscoveredConfig }) {}
 }
 
 /**
@@ -50,6 +58,7 @@ export class DiscoveryService implements vscode.Disposable {
   private readonly scheduler = new DiscoveryScheduler();
   private readonly retiredTargetIds = new Set<string>();
   private readonly pendingRefreshes = new Map<string, { rescan: boolean; broad: boolean; targetIds: string[] }>();
+  private readonly saveRefreshes = new Map<string, SaveRefresh>();
   private readonly refreshWaiters = new Set<() => void>();
   private activeFileRefreshes = 0;
   private refreshTimer: NodeJS.Timeout | undefined;
@@ -117,7 +126,7 @@ export class DiscoveryService implements vscode.Disposable {
 
   private queueInventory(targetId: string): void {
     const target = this.targets.find((candidate) => candidate.id === targetId);
-    if (this.disposed || this.inventorySubscribers === 0 || !target || !isInventoryTarget(target)) {
+    if (this.disposed || this.inventorySubscribers === 0 || this.saveRefreshes.has(targetId) || !target || !isInventoryTarget(target)) {
       return;
     }
     this.pendingInventory.add(targetId);
@@ -440,11 +449,22 @@ export class DiscoveryService implements vscode.Disposable {
     this.refreshWaiters.clear();
   }
 
-  /** Drops cached data for the target containing the given file. */
+  /** Only a single known spec can be patched. A helper, a second file or a broad event requires a full list. */
+  private planSave(targetId: string, file: string, full: boolean): SaveRefresh {
+    if (full || !isTestFile(file)) { return new SaveRefresh(); }
+    const pending = this.saveRefreshes.get(targetId);
+    if (pending) {
+      return new SaveRefresh(pending.patch?.file === file ? pending.patch : undefined);
+    }
+    const base = this.cache.inventories.get(targetId);
+    return new SaveRefresh(base && !base.errors.length && modelContainsFile(base, file) ? { file, base } : undefined);
+  }
+
   private scheduleRefresh(fsPath: string, rescanTargets = false, broad = false, ownerIds: readonly string[] = []): void {
     if (this.disposed) {
       return;
     }
+    fsPath = path.normalize(fsPath);
     const affected = this.changedTargets([{ path: fsPath, rescan: rescanTargets, broad, targetIds: [...ownerIds] }]);
     const pending = this.pendingRefreshes.get(fsPath);
     this.pendingRefreshes.set(fsPath, {
@@ -453,7 +473,9 @@ export class DiscoveryService implements vscode.Disposable {
       targetIds: [...new Set([...(pending?.targetIds ?? []), ...affected.map((target) => target.id)])],
     });
     for (const target of affected) {
-      this.invalidateTarget(target.id, false, rescanTargets);
+      const refresh = this.inventorySubscribers > 0 && isInventoryTarget(target)
+        ? this.planSave(target.id, fsPath, rescanTargets || broad) : undefined;
+      this.invalidateTarget(target.id, false, rescanTargets, refresh);
       this.emitter.fire({ target, scopeFile: rescanTargets || broad ? undefined : fsPath });
     }
     if (this.refreshTimer) {
@@ -463,19 +485,29 @@ export class DiscoveryService implements vscode.Disposable {
       this.refreshTimer = undefined;
       const changes = [...this.pendingRefreshes].map(([path, flags]) => ({ path, ...flags }));
       this.pendingRefreshes.clear();
+      const refreshes = new Map<string, SaveRefresh>();
+      for (const id of changes.flatMap((change) => change.targetIds)) {
+        const refresh = this.saveRefreshes.get(id);
+        if (refresh) { refreshes.set(id, refresh); }
+      }
       this.activeFileRefreshes++;
-      void this.refreshForFiles(changes).catch((error: unknown) => {
+      void this.refreshForFiles(changes, refreshes).catch((error: unknown) => {
         if (!this.disposed) {
           this.output.appendLine(`File-triggered discovery refresh failed: ${errorMessage(error)}`);
         }
       }).finally(() => {
+        for (const [id, refresh] of refreshes) {
+          if (this.saveRefreshes.get(id) === refresh) { this.saveRefreshes.delete(id); }
+          refresh.finish();
+        }
         this.activeFileRefreshes--;
         this.resolveRefreshWaiters();
       });
     }, 300);
   }
 
-  private async refreshForFiles(changes: { path: string; rescan: boolean; broad?: boolean; targetIds?: string[] }[]): Promise<void> {
+  private async refreshForFiles(changes: { path: string; rescan: boolean; broad?: boolean; targetIds?: string[] }[],
+    refreshes = new Map<string, SaveRefresh>()): Promise<void> {
     if (this.disposed) {
       return;
     }
@@ -496,7 +528,13 @@ export class DiscoveryService implements vscode.Disposable {
       }
     }
     await Promise.all(targets.map(async (target) => {
-      if (this.inventorySubscribers > 0 && !isInventoryTarget(target)) {
+      const refresh = refreshes.get(target.id);
+      if (refresh && this.saveRefreshes.get(target.id) === refresh) {
+        await this.refreshSavedInventory(target, refresh);
+        return;
+      }
+      if (this.inventorySubscribers > 0) {
+        if (isInventoryTarget(target)) { await this.discover(target); }
         return;
       }
       if (changes.some((change) => change.broad || change.rescan && (change.targetIds?.includes(target.id) || change.path === target.configFile))) {
@@ -511,6 +549,24 @@ export class DiscoveryService implements vscode.Disposable {
       }
       await Promise.all([...files].map((file) => this.discoverForFile(target, file)));
     }));
+  }
+
+  private async refreshSavedInventory(target: RunTarget, refresh: SaveRefresh): Promise<void> {
+    if (refresh.patch) {
+      const { file, base } = refresh.patch;
+      const report = await this.discoverCurrent(target, file);
+      if (this.saveRefreshes.get(target.id) !== refresh || !this.isCurrentTarget(target)) { return; }
+      const model = report && patchInventory(base, file, report);
+      if (model) {
+        this.cache.store(target.id, undefined, model);
+        this.watchers.updateInventory(target.id, model, false);
+        this.emitter.fire({ target, model });
+        return;
+      }
+      // Partial/error reports and changes to config metadata cannot safely update one file.
+      this.cache.invalidate(target.id, false);
+    }
+    await this.discoverCurrent(target, undefined);
   }
 
   private changedTargets(changes: { path: string; rescan: boolean; broad?: boolean; targetIds?: string[] }[]): RunTarget[] {
@@ -558,9 +614,27 @@ export class DiscoveryService implements vscode.Disposable {
         return this.discoverScoped(target, scopeFile, undefined, false);
       });
     }
+    // CodeLens ownership checks during the debounce must share the save's CLI job.
+    const refresh = this.saveRefreshes.get(target.id);
+    if (refresh) {
+      await waitForCaller(refresh.settled, callerToken);
+      return this.discoverScoped(target, scopeFile, callerToken, false);
+    }
+    return this.discoverCurrent(target, scopeFile, callerToken);
+  }
+
+  private async discoverCurrent(target: RunTarget, scopeFile?: string,
+    callerToken?: vscode.CancellationToken): Promise<DiscoveredConfig | undefined> {
     const cached = this.cache.model(target.id, scopeFile);
     if (cached) { return cached; }
     if (this.cache.hasFailure(target.id, scopeFile)) { return undefined; }
+    const inventory = this.cache.inventories.get(target.id);
+    if (scopeFile && this.inventorySubscribers > 0 && inventory && !inventory.errors.length) {
+      const scoped = scopeInventory(inventory, scopeFile);
+      this.cache.store(target.id, scopeFile, scoped);
+      this.trimFileCache(target.id);
+      return scoped;
+    }
     return this.scheduler.schedule(target.id, scopeFile, callerToken,
       (revision, token) => this.doDiscover(target, scopeFile, revision, token));
   }
@@ -620,17 +694,20 @@ export class DiscoveryService implements vscode.Disposable {
       return undefined;
     }
 
-    let stdout = '';
-    let stderr = '';
-    const running = spawnCommand(target.cli, args, {
-      cwd: target.cwd,
-      env: target.env,
-      cancellation: token,
-      timeoutMs: TEST_DISCOVERY_TIMEOUT_MS,
-      onStdout: (t) => (stdout += t),
-      onStderr: (t) => (stderr += t),
-    });
-    const result = await running.outcome;
+    let command;
+    try {
+      command = await runDiscoveryCommand(target.cli, args, {
+        cwd: target.cwd, env: target.env, cancellation: token, timeoutMs: TEST_DISCOVERY_TIMEOUT_MS,
+      });
+    } catch (error) {
+      if (!this.canCommit(target, revision, token)) { return undefined; }
+      const message = this.sanitize(target, `Playwright discovery failed: ${errorMessage(error)}`);
+      this.cache.recordError(target.id, scopeFile, message);
+      this.recordDiagnostics(target, startedAt, cliVersion, args, scopeFile, [], message);
+      this.emitter.fire({ target, error: message, scopeFile });
+      return undefined;
+    }
+    const { result, stderr, report, source } = command;
     if (result.cancelled || !this.canCommit(target, revision, token)) {
       return undefined;
     }
@@ -644,11 +721,11 @@ export class DiscoveryService implements vscode.Disposable {
       this.emitter.fire({ target, error: message, scopeFile });
       return undefined;
     }
-    const model = parseDiscoveryOutput(stdout, {
+    const model = parseDiscoveryOutput(report, {
       id: target.id,
       cwd: target.cwd,
       configFile: target.configFile,
-    });
+    }, source);
     const noTests = result.exitCode !== 0
       && model.files.length === 0
       && isBenignNoTestsFailure(stderr, model.errors);
@@ -704,7 +781,8 @@ export class DiscoveryService implements vscode.Disposable {
         selected.set(target.id, target);
       }
       const scoped = this.cache.files.get(discoveryKey(target.id, normalized));
-      const complete = this.cache.inventories.get(target.id);
+      // A second save can arrive while the old inventory is hidden from consumers.
+      const complete = this.cache.inventories.get(target.id) ?? this.saveRefreshes.get(target.id)?.patch?.base;
       if (scoped ? modelContainsFile(scoped, normalized) : modelContainsFile(complete, normalized)) {
         selected.set(target.id, target);
       }
@@ -730,17 +808,21 @@ export class DiscoveryService implements vscode.Disposable {
       && this.isCurrentTarget(target);
   }
 
-  private invalidateTarget(targetId: string, retire = false, clearCli = true): void {
+  private invalidateTarget(targetId: string, retire = false, clearCli = true, refresh?: SaveRefresh): void {
     if (retire) {
       this.retiredTargetIds.add(targetId);
     }
+    this.saveRefreshes.get(targetId)?.finish();
+    if (refresh) { this.saveRefreshes.set(targetId, refresh); }
+    else { this.saveRefreshes.delete(targetId); }
     this.scheduler.invalidate(targetId);
-    this.cache.invalidate(targetId, clearCli);
+    if (refresh?.patch) { this.cache.invalidateFile(targetId, refresh.patch.file); }
+    else { this.cache.invalidate(targetId, clearCli); }
     const target = this.targets.find((candidate) => candidate.id === targetId);
     if (target) {
       this.emitter.fire({ target, invalidated: true });
     }
-    if (retire) {
+    if (retire || refresh) {
       this.pendingInventory.delete(targetId);
     } else {
       this.queueInventory(targetId);

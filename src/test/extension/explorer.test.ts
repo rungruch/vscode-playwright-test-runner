@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { CompanionCliRunRequest } from '../../core/companionTypes';
 import { ExplorerFilter } from '../../core/explorerFilter';
+import { ExplorerResultProjector } from '../../core/explorerResults';
 import { ExplorerTestNode } from '../../core/explorerTree';
 import { DiscoveredConfig } from '../../core/model';
 import { TargetDiscovery } from '../../discoveryService';
@@ -271,6 +272,98 @@ suite('Playwright Test Explorer', () => {
     } finally { await restore(); }
   });
 
+  test('limits live projections to the selected config without refreshing browse controls', async () => {
+    const restore = await configure({ 'sidebar.autoFocus': false, 'companion.showCliOutput': 'never' });
+    const node = tests().find(test => test.label === 'dynamic case 2')!;
+    const other = tests().find(test => test.targetId !== node.targetId)!;
+    const { sidebar, resultProjector } = api.explorer as unknown as {
+      sidebar: { refreshRuns(): void }; resultProjector: ExplorerResultProjector;
+    };
+    const originalProject = resultProjector.project;
+    const execute = vscode.commands.executeCommand;
+    const contexts: unknown[] = [];
+    const projected = new Set<string>();
+    let browse = 0;
+    await api.explorer.selectConfig(node.targetId);
+    const listener = api.explorer.onDidChangeBrowseState(() => { browse++; });
+    const updates = api.runner.onDidChange(() => sidebar.refreshRuns());
+    try {
+      resultProjector.project = function (nodes, runs) {
+        for (const entry of nodes) { projected.add(entry.targetId); }
+        return originalProject.call(this, nodes, runs);
+      };
+      vscode.commands.executeCommand = ((id: string, ...args: unknown[]) => {
+        if (id === 'setContext' && args[0] === 'playwrightCodeLensRunner.hasActiveRun') { contexts.push(args[1]); }
+        return execute(id, ...args);
+      }) as typeof execute;
+      await execute('playwrightCodeLensRunner.runExplorerItem', node);
+      assert.deepStrictEqual(contexts, [true, false]);
+      assert.strictEqual(browse, 0);
+      assert.deepStrictEqual([...projected], [node.targetId]);
+      await api.explorer.selectConfig(other.targetId);
+      assert.ok(projected.has(other.targetId));
+      await api.explorer.selectConfig(node.targetId);
+      assert.match(String(api.explorer.getTreeItem(node).description), /^Passed/);
+      assert.strictEqual(browse, 2);
+    } finally {
+      listener.dispose();
+      updates.dispose();
+      vscode.commands.executeCommand = execute;
+      resultProjector.project = originalProject;
+      await api.explorer.selectConfig(undefined);
+      await restore();
+    }
+  });
+
+  test('keeps CodeLens results and output tied to each test after a narrow rerun', async () => {
+    const restore = await configure({ 'sidebar.autoFocus': false, 'companion.showCliOutput': 'never', 'sidebar.historySize': 2 });
+    const show = api.runner.showOutput;
+    const uri = vscode.Uri.joinPath(fixture.uri, 'tests', 'example.spec.ts');
+    const statuses = async () => (await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri))
+      .filter(lens => lens.command?.title.startsWith('$(pass) Passed'));
+    try {
+      await vscode.workspace.openTextDocument(uri);
+      const file = elements().find(node => node.kind === 'file' && node.selection?.uri === uri.toString());
+      const first = tests().find(node => node.label === 'adds numbers');
+      const second = tests().find(node => node.label === 'multiplies numbers');
+      assert.ok(file && first?.selection && second?.selection);
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', file);
+      const full = api.runner.latestRun!;
+      assert.strictEqual(full.status, 'passed');
+      await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', second);
+      const rerun = api.runner.latestRun!;
+      assert.notStrictEqual(rerun.id, full.id);
+      assert.strictEqual(rerun.total, 1);
+      const lenses = await statuses();
+      let shown: string | undefined;
+      api.runner.showOutput = async id => { shown = id; };
+      for (const [node, run] of [[first, full], [second, rerun]] as const) {
+        assert.match(String(api.explorer.getTreeItem(node).description), /^Passed/);
+        const command = lenses.find(lens => lens.range.start.line === node.selection!.position.line)?.command;
+        assert.ok(command, `missing Passed lens for ${node.label}`);
+        await vscode.commands.executeCommand(command.command, ...(command.arguments ?? []));
+        assert.strictEqual(shown, run.id);
+      }
+
+      const outside = tests().find(node => node.label === 'nested test');
+      assert.ok(outside);
+      let refreshed = false;
+      const listener = api.runner.onDidChangeTests(event => {
+        if (!event.files || event.files.includes(uri.fsPath)) { refreshed = true; }
+      });
+      try {
+        await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', outside);
+        assert.ok(refreshed, 'history eviction refreshes lenses in the file that lost results');
+        assert.deepStrictEqual((await statuses()).map(lens => lens.range.start.line), [second.selection.position.line]);
+      } finally { listener.dispose(); }
+      await api.runner.clearRuns();
+      assert.strictEqual((await statuses()).length, 0);
+    } finally {
+      api.runner.showOutput = show;
+      await restore();
+    }
+  });
+
   test('scopes file and suite runs through the same companion dispatch', async () => {
     const restoreSettings = await configure({ 'sidebar.autoFocus': false });
     const originalRun = api.runner.run;
@@ -375,6 +468,35 @@ suite('Playwright Test Explorer', () => {
       assert.ok(tests().some((node) => node.id === before));
     } finally {
       await vscode.workspace.fs.delete(directory, { recursive: true }).then(() => undefined, () => undefined);
+    }
+  });
+
+  test('saving a shared helper refreshes generated cases in both importing specs', async () => {
+    const directory = vscode.Uri.joinPath(fixture.uri, 'tests', `shared-helper-${Date.now()}`);
+    const helper = vscode.Uri.joinPath(directory, 'cases.ts');
+    const titles = () => tests().filter(node => node.label.startsWith('shared helper ') && api.explorer.selectionFor(node))
+      .map(node => node.label).sort();
+    try {
+      await vscode.workspace.fs.createDirectory(directory);
+      await vscode.workspace.fs.writeFile(helper, Buffer.from("export const suffix = 'before';\n"));
+      for (const name of ['a', 'b']) {
+        const spec = vscode.Uri.joinPath(directory, `${name}.spec.ts`);
+        await vscode.workspace.fs.writeFile(spec, Buffer.from(
+          "import { test } from '@playwright/test';\nimport { suffix } from './cases';\n"
+          + `test('shared helper ${name} ' + suffix, async () => {});\n`));
+      }
+      await waitUntil('both importing specs', () => titles().join() === 'shared helper a before,shared helper b before');
+      const document = await vscode.workspace.openTextDocument(helper);
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(helper, document.lineAt(0).range, "export const suffix = 'after';");
+      assert.ok(await vscode.workspace.applyEdit(edit));
+      assert.ok(await document.save());
+      await waitUntil('both new titles after saving only the helper', () =>
+        titles().join() === 'shared helper a after,shared helper b after');
+      assert.ok(tests().some(node => node.label === 'dynamic case 2' && api.explorer.selectionFor(node)));
+    } finally {
+      await vscode.workspace.fs.delete(directory, { recursive: true }).then(() => undefined, () => undefined);
+      await api.explorer.refresh();
     }
   });
 

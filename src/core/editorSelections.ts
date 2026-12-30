@@ -35,8 +35,8 @@ export function editorSelectionsForFile(
   filePath: string,
   uri: string,
 ): EditorTestSelection[] {
-  const normalized = path.normalize(filePath);
-  const file = model.files.find((candidate) => path.normalize(candidate.file) === normalized);
+  const normalized = path.resolve(model.cwd, filePath);
+  const file = model.files.find((candidate) => candidate.file === normalized || path.resolve(model.cwd, candidate.file) === normalized);
   if (!file) {
     return [];
   }

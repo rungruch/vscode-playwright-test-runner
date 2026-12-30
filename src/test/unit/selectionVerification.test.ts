@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import * as path from 'path';
 import { EditorTestSelection, editorSelectionsForFile } from '../../core/editorSelections';
 import { parseTestFileAst } from '../../core/astParser';
 import { parseDiscoveryOutput } from '../../core/discoveryParser';
@@ -48,6 +49,21 @@ suite('selection verification', () => {
     const moved = { ...candidate, position: { line: 9, character: 0 } };
     assert.strictEqual(verifyEditorSelection(requested, [moved]), moved);
     assert.strictEqual(verifyEditorSelection(requested, [moved, candidate]), candidate);
+  });
+
+  test('reconciles a rooted editor path with a relative CLI source on the project drive', () => {
+    const cwd = path.sep === '\\' ? 'R:\\workspace' : '/workspace';
+    const file = '/workspace/tests/login.spec.ts';
+    const relative = 'tests/login.spec.ts';
+    const uri = 'file:///workspace/tests/login.spec.ts';
+    const ast = parseTestFileAst("test('login', () => {});", file, { targetId: 'target', rootDir: cwd });
+    const cli = parseDiscoveryOutput(JSON.stringify({ suites: [{ title: relative, file: relative,
+      specs: [{ title: 'login', file: relative, line: 1, column: 1, tests: [] }],
+    }] }), { id: 'target', cwd });
+    const requested = editorSelectionsForFile(ast, file, uri)[1];
+    const candidates = editorSelectionsForFile(cli, file, uri);
+    assert.strictEqual(requested.file, path.join(cwd, relative));
+    assert.strictEqual(verifyEditorSelection({ ...requested, discoverySource: 'ast' }, candidates)?.file, requested.file);
   });
 
   test('preserves missing columns through discovery and verifies generated source cases', () => {

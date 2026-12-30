@@ -1,5 +1,5 @@
 import * as path from 'path';
-import { legacyTitle, SourceTestIndex } from './testIdentity';
+import { legacyTitle, sameTitlePath, SourceTestIndex } from './testIdentity';
 import { terminalTestStatus } from './testOutcome';
 import { CompanionFailure, CompanionRunSummary, CompanionTestItem, CompanionTestStatus } from './companionTypes';
 
@@ -123,14 +123,16 @@ export function withParsedReport(
     return run;
   }
 
-  const fileCache = new Map<string, string | undefined>();
+  // Reported sources are relative to rootDir. Attachments are relative to the CLI working directory.
+  const rootDir = path.resolve(run.cwd, parsed.rootDir ?? '');
+  const fileCache = new Map<string, string>();
   const resolveReportFile = (file: string | undefined): string | undefined => {
     if (!file) {
       return undefined;
     }
     let resolved = fileCache.get(file);
     if (resolved === undefined) {
-      resolved = absoluteReportFile(file, parsed.rootDir ?? run.cwd);
+      resolved = path.resolve(rootDir, file);
       fileCache.set(file, resolved);
     }
     return resolved;
@@ -139,7 +141,7 @@ export function withParsedReport(
   const parsedTests = parsed.tests.map((test) => ({
     ...test,
     file: resolveReportFile(test.file),
-    ...(test.tracePaths ? { tracePaths: test.tracePaths.map((file) => absoluteReportFile(file, run.cwd)!) } : {}),
+    ...(test.tracePaths ? { tracePaths: test.tracePaths.map((file) => path.resolve(run.cwd, file)) } : {}),
   }));
   const parsedFailures = parsed.failures.map((failure) => ({
     ...failure,
@@ -235,13 +237,6 @@ export function withParsedReport(
     completedTests: parsed.total,
     activeTests: 0,
   };
-}
-
-function absoluteReportFile(file: string | undefined, cwd: string): string | undefined {
-  if (!file) {
-    return undefined;
-  }
-  return path.normalize(path.isAbsolute(file) ? file : path.resolve(cwd, file));
 }
 
 function aggregateStatus(test: CompanionTestItem): CompanionTestStatus {
@@ -388,26 +383,13 @@ export interface TestRunStatus {
   failure?: CompanionFailure;
 }
 
-/**
- * Fast in-memory lookup matching a test file and line/title against the latest companion run.
- */
+/** Build indexes lazily, once per immutable run snapshot. */
 const statusIndexes = new WeakMap<CompanionRunSummary, {
   tests: SourceTestIndex<CompanionTestItem>;
   failures: SourceTestIndex<CompanionFailure>;
 }>();
 
-export function lookupTestRunStatus(
-  summary: CompanionRunSummary | undefined,
-  hasActiveRun: boolean,
-  file: string,
-  line: number,
-  titlePath?: string[],
-  column?: number,
-  titlePaths?: string[][],
-): TestRunStatus | undefined {
-  if (!summary || (summary.status === 'running' && !hasActiveRun)) {
-    return undefined;
-  }
+function indexesFor(summary: CompanionRunSummary) {
   let indexes = statusIndexes.get(summary);
   if (!indexes) {
     indexes = {
@@ -422,29 +404,90 @@ export function lookupTestRunStatus(
     }
     statusIndexes.set(summary, indexes);
   }
-  const query = { file, line: line + 1, column, titlePath, title: titlePath?.join(' › ') ?? '' };
-  const exact = indexes.tests.find(query);
-  const candidates = titlePaths && titlePaths.length > 1
-    ? titlePaths.flatMap((titles) => {
-      const test = indexes.tests.find({ ...query, titlePath: titles, title: titles.join(' › ') });
-      return test ? [test] : [];
-    })
-    : exact ? [exact] : titlePath ? [] : indexes.tests.atLocation(query);
-  const locationFailures = indexes.failures.atLocation(query);
-  const failure = indexes.failures.find(query)
-    ?? (exact && locationFailures.length === 1 && !locationFailures[0].titlePath ? locationFailures[0] : undefined);
-  if (candidates.length > 0) {
-    const statuses = candidates.map((test) => test.status);
-    if (statuses.includes('running') && hasActiveRun) {
-      return { status: 'running' };
+  return indexes;
+}
+
+interface StatusQuery {
+  file: string;
+  line: number;
+  column?: number;
+  titlePath?: string[];
+  titlePaths?: string[][];
+}
+
+function failureFor(index: SourceTestIndex<CompanionFailure>, query: CompanionFailure): CompanionFailure | undefined {
+  const exact = index.find(query);
+  if (exact) { return exact; }
+  // Older reports can omit the column or use just the leaf title for the failure.
+  const rows = index.atLocation(query);
+  if (rows.length !== 1) { return undefined; }
+  const path = rows[0].titlePath;
+  return !path || (query.titlePath && sameTitlePath(path, query.titlePath)) ? rows[0] : undefined;
+}
+
+/** Resolve each case against newest-first history before combining a generated declaration. */
+export function lookupRetainedTestStatus(
+  history: readonly CompanionRunSummary[],
+  targetId: string,
+  isActive: (runId: string) => boolean,
+  { file, line, column, titlePath, titlePaths }: StatusQuery,
+): { runId: string; result: TestRunStatus } | undefined {
+  let remaining: readonly (string[] | undefined)[] = titlePaths && titlePaths.length > 1 ? titlePaths : [titlePath];
+  const runByStatus = new Map<CompanionTestStatus, string>();
+  let failure: CompanionFailure | undefined;
+  let durationMs: number | undefined;
+  for (const run of history) {
+    if (run.targetId !== targetId || (run.status === 'running' && !isActive(run.id))) { continue; }
+    const indexes = indexesFor(run);
+    const missing: (string[] | undefined)[] = [];
+    for (const titles of remaining) {
+      const query = { file, line: line + 1, column, titlePath: titles, title: titles?.join(' › ') ?? '' };
+      const exact = indexes.tests.find(query);
+      const candidates = exact ? [exact] : titles ? [] : indexes.tests.atLocation(query);
+      if (!candidates.length) {
+        const legacyFailure = indexes.failures.find(query);
+        if (!legacyFailure) { missing.push(titles); continue; }
+        if (!runByStatus.has('failed')) {
+          runByStatus.set('failed', run.id);
+          failure = legacyFailure;
+        }
+      }
+      // A skipped or unfinished match also owns its case. Never revive an older pass or failure.
+      for (const test of candidates) {
+        if (test.status === 'running' && run.status === 'running') {
+          return { runId: run.id, result: { status: 'running' } };
+        }
+        if (test.durationMs !== undefined) { durationMs = (durationMs ?? 0) + test.durationMs; }
+        if (runByStatus.has(test.status)) { continue; }
+        runByStatus.set(test.status, run.id);
+        if (test.status === 'failed') {
+          failure = exact ? failureFor(indexes.failures, query) : indexes.failures.find(query);
+        }
+      }
     }
-    const status = statuses.includes('flaky') || (statuses.includes('passed') && statuses.includes('failed'))
-      ? 'flaky' : statuses.includes('failed') ? 'failed' : statuses.every((status) => status === 'passed') ? 'passed' : undefined;
-    if (status) {
-      const durationMs = candidates.every((test) => test.durationMs === undefined)
-        ? undefined : candidates.reduce((sum, test) => sum + (test.durationMs ?? 0), 0);
-      return status === 'failed' ? { status, durationMs, failure } : { status, durationMs };
-    }
+    if (!missing.length) { break; }
+    remaining = missing;
   }
-  return failure ? { status: 'failed', failure } : undefined;
+  const failedId = runByStatus.get('failed');
+  const passedId = runByStatus.get('passed');
+  const flakyId = runByStatus.get('flaky') ?? (passedId ? failedId : undefined);
+  if (flakyId) { return { runId: flakyId, result: { status: 'flaky', durationMs } }; }
+  if (failedId) { return { runId: failedId, result: { status: 'failed', durationMs, failure } }; }
+  if (runByStatus.size === 1 && passedId) {
+    return { runId: passedId, result: { status: 'passed', durationMs } };
+  }
+  return undefined;
+}
+
+export function lookupTestRunStatus(
+  summary: CompanionRunSummary | undefined,
+  hasActiveRun: boolean,
+  file: string,
+  line: number,
+  titlePath?: string[],
+  column?: number,
+  titlePaths?: string[][],
+): TestRunStatus | undefined {
+  return summary && lookupRetainedTestStatus([summary], summary.targetId, () => hasActiveRun,
+    { file, line, titlePath, column, titlePaths })?.result;
 }

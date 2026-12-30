@@ -116,6 +116,23 @@ suite('packageManager', () => {
     assert.strictEqual(found?.pnpLoader, path.join(root, '.pnp.loader.mjs'));
   });
 
+  test('caches positive and negative PnP lookups until target replacement and respects the lookup boundary', () => {
+    const cwd = path.join(root, 'app');
+    fs.mkdirSync(cwd);
+    const command = packageManagerCommand('yarn');
+    const pnp = path.join(root, '.pnp.cjs');
+    const options = { cwd, workspaceFolder: root };
+    assert.strictEqual(environmentForCli(command, {}, options).NODE_OPTIONS, undefined);
+    fs.writeFileSync(pnp, '');
+    assert.strictEqual(environmentForCli(command, {}, options).NODE_OPTIONS, undefined);
+    const refreshed = packageManagerCommand('yarn');
+    assert.ok(environmentForCli(refreshed, {}, options).NODE_OPTIONS?.includes(pnp));
+    fs.unlinkSync(pnp);
+    assert.ok(environmentForCli(refreshed, {}, options).NODE_OPTIONS?.includes(pnp));
+    assert.strictEqual(environmentForCli(refreshed, {}, { cwd, workspaceFolder: cwd }).NODE_OPTIONS, undefined);
+    assert.strictEqual(environmentForCli(packageManagerCommand('yarn'), {}, options).NODE_OPTIONS, undefined);
+  });
+
   test('does not identify unrelated or malformed packages as Test projects', () => {
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ devDependencies: { jest: '*' } }));
     assert.ok(!hasPlaywrightTest(root));

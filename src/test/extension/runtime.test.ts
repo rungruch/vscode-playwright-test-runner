@@ -6,7 +6,9 @@ import * as vscode from 'vscode';
 import { PlaywrightCodeLensProvider } from '../../codeLens';
 import { CompanionCliRunner } from '../../companionRunner';
 import { CompanionOutput } from '../../companionOutput';
+import { isInventoryTarget } from '../../configDiscovery';
 import { CompanionCliRunRequest, CompanionRunSummary } from '../../core/companionTypes';
+import { PlaywrightDiagnosticsManager } from '../../diagnostics';
 import { DiscoveryService } from '../../discoveryService';
 import { RunTarget } from '../../runTarget';
 import { Settings } from '../../settings';
@@ -15,9 +17,9 @@ import { createCliTerminal } from '../../terminal';
 
 suite('responsive editor and concurrent companion runs', () => {
   const delayedDisposals: vscode.Disposable[] = [];
-  suiteTeardown(() => {
+  suiteTeardown(async () => {
     for (const disposable of delayedDisposals) {
-      disposable.dispose();
+      await disposable.dispose();
     }
   });
   test('launches an integrated CLI terminal with literal argv, independent of the default shell', async () => {
@@ -234,13 +236,17 @@ suite('responsive editor and concurrent companion runs', () => {
     const blocked = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
     let requests = 0;
     const target = fakeTarget(directory);
+    let revision = 0;
+    let response: Promise<RunTarget | undefined> = Promise.resolve(target);
     const discovery = {
       onDidDiscover: event.event,
+      onDidChangeTargets: event.event,
+      revisionFor: () => revision,
       provisionalTargetForFile: async () => target,
       cachedModelForFile: () => undefined,
       cachedModel: () => undefined,
       errorFor: () => undefined,
-      resolveTargetForFile: () => { requests++; return blocked; },
+      resolveTargetForFile: () => { requests++; return response; },
     } as unknown as DiscoveryService;
     const provider = new PlaywrightCodeLensProvider(discovery);
     let reads = 0;
@@ -254,6 +260,12 @@ suite('responsive editor and concurrent companion runs', () => {
     const previousStatic = configuration.inspect<boolean>('codeLens.fastStaticDiscovery')?.globalValue;
     let timer: NodeJS.Timeout | undefined;
     try {
+      await provider.provideCodeLenses(observedDocument, cancellation.token);
+      await new Promise(resolve => setImmediate(resolve));
+      await provider.provideCodeLenses(observedDocument, cancellation.token);
+      assert.strictEqual(requests, 1, 'live refreshes reuse a resolved owner');
+      revision++;
+      response = blocked;
       const lenses = await Promise.race([
         provider.provideCodeLenses(observedDocument, cancellation.token),
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('CodeLens waited for blocked ownership discovery')), 1000); }),
@@ -262,7 +274,7 @@ suite('responsive editor and concurrent companion runs', () => {
       assert.ok(lenses.every((lens) => lens.command?.arguments?.[0]?.discoverySource === 'ast'));
       await provider.provideCodeLenses(observedDocument, cancellation.token);
       assert.strictEqual(reads, 1, 'the same document version must not be parsed again');
-      assert.strictEqual(requests, 1, 'ownership requests are shared');
+      assert.strictEqual(requests, 2, 'a new discovery revision shares one fresh ownership request');
       await configuration.update('codeLens.fastStaticDiscovery', false, vscode.ConfigurationTarget.Global);
       let completed = false;
       const authoritative = provider.provideCodeLenses(observedDocument, cancellation.token).then(() => { completed = true; });
@@ -281,7 +293,7 @@ suite('responsive editor and concurrent companion runs', () => {
     }
   });
 
-  test('coalesces complete inventory refreshes and preserves the cached CLI version', async () => {
+  test('coalesces saves and CodeLens lookups into one file list, but lists the whole config for a helper', async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'explorer-inventory-'));
     const file = path.join(directory, 'one.spec.ts');
     const log = path.join(directory, 'calls.log');
@@ -292,31 +304,111 @@ suite('responsive editor and concurrent companion runs', () => {
     const target = fakeTarget(directory);
     target.cli.argsPrefix = ['-e', `
       const version = process.argv.includes('--version');
-      require('fs').appendFileSync(${JSON.stringify(log)}, version ? 'version\\n' : process.argv.length > 4 ? 'file\\n' : 'full\\n');
-      setTimeout(() => process.stdout.write(version ? 'Version 1.62.1' : ${JSON.stringify(JSON.stringify(report))}), 30);
+      const filter = process.argv[4];
+      const report = ${JSON.stringify(report)};
+      if (filter) {
+        report.suites = report.suites.filter(suite => new RegExp(filter).test(suite.file));
+        for (const suite of report.suites) suite.specs[0].title += ' edited';
+      }
+      require('fs').appendFileSync(${JSON.stringify(log)}, version ? 'version\\n' : filter ? 'file\\n' : 'full\\n');
+      setTimeout(() => process.stdout.write(version ? 'Version 1.62.1' : JSON.stringify(report)), 30);
     `, '--'];
     const discovery = new DiscoveryService({ workspaceState: { get: () => undefined, update: async () => undefined } } as unknown as vscode.ExtensionContext);
     const internals = discovery as unknown as { targets: RunTarget[] };
     internals.targets = [target];
     const subscription = discovery.subscribeInventory();
     try {
-      await Promise.all([discovery.discover(target), discovery.discover(target)]);
-      await discovery.refreshSavedFiles([file, file]);
-      const deadline = Date.now() + 5000;
-      while (!discovery.cachedModel(target.id) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      assert.strictEqual(discovery.cachedModel(target.id)?.files.length, 2);
-      await new Promise((resolve) => setTimeout(resolve, 650));
-      const calls = (await fs.readFile(log, 'utf8')).trim().split('\n');
-      assert.strictEqual(calls.filter((call) => call === 'version').length, 1);
-      assert.strictEqual(calls.filter((call) => call === 'full').length, 2);
-      assert.strictEqual(calls.filter((call) => call === 'file').length, 1);
+      const [original] = await Promise.all([discovery.discover(target), discovery.discover(target)]);
+      assert.ok(original);
+      const other = original.files[1];
+      const previous = await discovery.discoverForFile(target, other.file);
+      const saved = discovery.refreshSavedFiles([file, file]);
+      assert.strictEqual(discovery.cachedModel(target.id), undefined, 'hide stale inventory immediately');
+      const [, updated, visible, inventory] = await Promise.all([saved,
+        discovery.discoverForFile(target, file), discovery.discoverForFile(target, other.file), discovery.discover(target)]);
+      assert.strictEqual(inventory, discovery.cachedModel(target.id));
+      assert.deepStrictEqual(inventory?.files.map(entry => entry.tests[0].title), ['one edited', 'two']);
+      assert.strictEqual(inventory?.files[1], other);
+      assert.strictEqual(discovery.cachedModelForFile(target.id, other.file), previous);
+      assert.deepStrictEqual(visible?.files, [other]);
+      assert.deepStrictEqual(updated?.files, [inventory?.files[0]]);
+      assert.strictEqual(await fs.readFile(log, 'utf8'), 'version\nfull\nfile\n');
+
+      const helper = path.join(directory, 'shared.ts');
+      await discovery.refreshSavedFiles([helper, helper]);
+      assert.strictEqual(discovery.cachedModelForFile(target.id, file), undefined, 'a helper evicts scoped results');
+      assert.strictEqual((await discovery.discoverForFile(target, file))?.files[0].tests[0].title, 'one');
+      assert.strictEqual(await fs.readFile(log, 'utf8'), 'version\nfull\nfile\nfull\n');
+
+      await discovery.refreshSavedFiles([file, helper, file]);
+      assert.strictEqual(await fs.readFile(log, 'utf8'), 'version\nfull\nfile\nfull\nfull\n',
+        'a coalesced helper change takes precedence over a spec edit');
+
+      // Invalidate the target after the CLI returns, before the file can be merged.
+      const published: string[] = [];
+      const listener = discovery.onDidDiscover(event => {
+        if (event.scopeFile === file && event.model) { void discovery.refreshSavedFiles([helper]); }
+        if (!event.scopeFile && event.model) { published.push(event.model.files[0].tests[0].title); }
+      });
+      try {
+        await discovery.refreshSavedFiles([file]);
+        assert.deepStrictEqual(published, ['one'], 'a newer helper change supersedes an in-flight file patch');
+      } finally { listener.dispose(); }
     } finally {
       subscription.dispose();
       discovery.dispose();
       await fs.rm(directory, { recursive: true, force: true });
     }
+  });
+
+  test('clears discovery diagnostics only on the first edit with a stale diagnostic', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'discovery-diagnostics-'));
+    const uri = vscode.Uri.file(path.join(directory, 'source.txt'));
+    const manager = new PlaywrightDiagnosticsManager('test-diagnostics');
+    const { collection } = manager as unknown as { collection: vscode.DiagnosticCollection };
+    const remove = collection.delete.bind(collection);
+    let deletes = 0;
+    collection.delete = file => { if (file.fsPath === uri.fsPath) { deletes++; } remove(file); };
+    try {
+      await fs.writeFile(uri.fsPath, 'original');
+      const document = await vscode.workspace.openTextDocument(uri);
+      const edit = new vscode.WorkspaceEdit();
+      edit.insert(uri, new vscode.Position(0, 0), 'edit ');
+      assert.ok(await vscode.workspace.applyEdit(edit));
+      assert.strictEqual(deletes, 0);
+      const target = fakeTarget(directory);
+      manager.updateFromDiscovery(target, {
+        id: target.id, cwd: directory, rootDir: directory, files: [], projects: [], errors: ['error'],
+        structuredErrors: [{ message: 'error', location: { file: uri.fsPath, line: 1, column: 1 } }],
+      });
+      assert.ok(collection.has(uri));
+      assert.ok(await vscode.workspace.applyEdit(edit));
+      assert.ok(!collection.has(uri));
+      assert.ok(await vscode.workspace.applyEdit(edit));
+      await document.save();
+      assert.strictEqual(deletes, 1);
+    } finally {
+      manager.dispose();
+      // VS Code snapshots local history asynchronously after TextDocument.save().
+      delayedDisposals.push({ dispose: () => fs.rm(directory, { recursive: true, force: true }) });
+    }
+  });
+
+  test('rechecks configless package metadata only when the target is rebuilt', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'explorer-manifest-'));
+    const manifest = path.join(directory, 'package.json');
+    const target = fakeTarget(directory);
+    target.cli.source = 'package-manager';
+    try {
+      assert.strictEqual(isInventoryTarget(target), false);
+      await fs.writeFile(manifest, JSON.stringify({ devDependencies: { '@playwright/test': '*' } }));
+      assert.strictEqual(isInventoryTarget(target), false);
+      const rescanned = { ...target };
+      assert.strictEqual(isInventoryTarget(rescanned), true);
+      await fs.unlink(manifest);
+      assert.strictEqual(isInventoryTarget(rescanned), true);
+      assert.strictEqual(isInventoryTarget({ ...target }), false);
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
   });
 
   test('does not invoke the CLI for unrelated configless inventory targets', async () => {

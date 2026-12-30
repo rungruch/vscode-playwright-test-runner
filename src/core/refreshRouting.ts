@@ -6,9 +6,8 @@ export interface RefreshableTarget {
 }
 
 /**
- * Selects exact config targets, otherwise every target at the deepest
- * containing directory plus any persisted/discovered owners supplied by the
- * caller. Owners matter when a config's testDir points outside configDir.
+ * Config changes affect exact matches. Other changes affect the deepest
+ * containing directory and any known owners, including external testDirs.
  */
 export function targetsForChangedPath<T extends RefreshableTarget>(
   targets: readonly T[],
@@ -18,10 +17,8 @@ export function targetsForChangedPath<T extends RefreshableTarget>(
 ): T[] {
   const changed = path.normalize(fsPath);
   if (configChanged) {
-    const exact = targets.filter((target) => target.configFile && path.normalize(target.configFile) === changed);
-    if (exact.length > 0) {
-      return exact;
-    }
+    // A rescan picks up new configs. Keep sibling inventories usable while it runs.
+    return targets.filter((target) => target.configFile && path.normalize(target.configFile) === changed);
   }
 
   const containing = targets

@@ -102,7 +102,7 @@ export async function runWithConcurrency<T>(items: readonly T[], limit: number, 
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
 }
 
-function waitForCaller<T>(task: Promise<T>, token?: vscode.CancellationToken): Promise<T | undefined> {
+export function waitForCaller<T>(task: Promise<T>, token?: vscode.CancellationToken): Promise<T | undefined> {
   if (!token) {
     return task;
   }

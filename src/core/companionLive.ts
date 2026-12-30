@@ -410,7 +410,7 @@ export class CompanionLiveRunTracker {
     }
     let resolved = this.fileCache.get(file);
     if (resolved === undefined) {
-      resolved = path.normalize(path.isAbsolute(file) ? file : path.resolve(this.cwd, file));
+      resolved = path.resolve(this.cwd, file);
       this.fileCache.set(file, resolved);
     }
     return resolved;

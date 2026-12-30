@@ -21,9 +21,10 @@ export function parseTestFileAst(
   filePath: string,
   options?: { targetId?: string; rootDir?: string; allowUnboundTests?: boolean },
 ): DiscoveredConfig {
-  const normalizedFile = path.normalize(filePath);
+  const sourceRoot = options?.rootDir ? path.resolve(options.rootDir) : undefined;
+  const normalizedFile = path.resolve(sourceRoot ?? '.', filePath);
   const targetId = options?.targetId ?? 'ast';
-  const rootDir = options?.rootDir ?? path.dirname(normalizedFile);
+  const rootDir = sourceRoot ?? path.dirname(normalizedFile);
   const relativeFile = path.relative(rootDir, normalizedFile) || path.basename(normalizedFile);
 
   const fileEntry: DiscoveredFile = {

@@ -1,5 +1,13 @@
 # Change Log
 
+## 5.0.1 - 2026-12-30
+
+- Share discovery between Test Explorer and CodeLens when saving a single known test file. Rebuild affected inventories when watched helpers change.
+- Keep each test’s latest retained CodeLens result and link to its original output after a partial rerun.
+- Reduce redundant work during live runs and editing by reusing config ownership and package lookups and updating only affected decorations.
+- Read discovery reports from isolated temporary files so config logs cannot interfere with JSON parsing. Support CLI wrappers that only write to stdout.
+- Resolve relative test, diagnostic, and trace paths against the correct project and run directories.
+
 ## 5.0.0 - 2026-12-30
 
 - Add **Browse Tests** with a remembered config selection and search by title, path, phrase, or tag across workspace roots.

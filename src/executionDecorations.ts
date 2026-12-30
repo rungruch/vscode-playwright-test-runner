@@ -10,6 +10,11 @@ interface RunSteps {
   invalidFiles: Set<string>;
 }
 
+interface FileSteps {
+  active: Map<number, LiveStepState>;
+  completed: Map<number, LiveStepState>;
+}
+
 type DecorationWindow = Pick<typeof vscode.window,
   'createTextEditorDecorationType' | 'visibleTextEditors' | 'onDidChangeVisibleTextEditors'>;
 
@@ -17,6 +22,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
   private readonly activeDecorationType: vscode.TextEditorDecorationType;
   private readonly completedDecorationType: vscode.TextEditorDecorationType;
   private readonly runs = new Map<string, RunSteps>();
+  private readonly stepsByFile = new Map<string, FileSteps>();
   private readonly disposables: vscode.Disposable[] = [];
   private enabled: boolean;
 
@@ -57,6 +63,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
               run.active = [];
               run.completed = [];
             }
+            this.stepsByFile.clear();
             this.clearEditors();
           } else {
             this.applyDecorations();
@@ -75,7 +82,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       if (!run.running) { this.runs.delete(id); }
     }
     this.runs.set(runId, { running: true, active: [], completed: [], invalidFiles: new Set() });
-    this.applyDecorations();
+    this.refreshSteps();
   }
 
   updateSteps(runId: string, active: readonly LiveStepState[], completed: readonly LiveStepState[]): void {
@@ -83,7 +90,7 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
     if (!this.enabled || !run) { return; }
     run.active = active;
     run.completed = completed;
-    this.applyDecorations();
+    this.refreshSteps();
   }
 
   finishRun(runId: string): void {
@@ -91,47 +98,54 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
     if (!run) { return; }
     run.running = false;
     run.active = [];
-    this.applyDecorations();
+    this.refreshSteps();
   }
 
   clearAll(): void {
     this.runs.clear();
+    this.stepsByFile.clear();
     this.clearEditors();
   }
 
-  private clearEditors(): void {
+  private clearEditors(file?: string): void {
     for (const editor of this.window.visibleTextEditors) {
+      if (file && path.normalize(editor.document.uri.fsPath) !== file) { continue; }
       editor.setDecorations(this.activeDecorationType, []);
       editor.setDecorations(this.completedDecorationType, []);
     }
   }
 
-  private applyDecorations(): void {
-    if (!this.enabled) {
-      return;
-    }
-
-    const activeSteps = new Map<string, LiveStepState>();
-    const completedSteps = new Map<string, LiveStepState>();
+  private refreshSteps(): void {
+    if (!this.enabled) { return; }
+    this.stepsByFile.clear();
     for (const run of this.runs.values()) {
-      for (const [steps, destination] of [[run.active, activeSteps], [run.completed, completedSteps]] as const) {
-        for (const step of steps) {
+      for (const kind of ['active', 'completed'] as const) {
+        for (const step of run[kind]) {
           const file = path.normalize(step.file);
           if (run.invalidFiles.has(file)) { continue; }
-          const key = `${file}:${step.line}`;
-          const existing = destination.get(key);
-          destination.set(key, existing ? { ...existing, count: existing.count + step.count,
+          let group = this.stepsByFile.get(file);
+          if (!group) {
+            group = { active: new Map(), completed: new Map() };
+            this.stepsByFile.set(file, group);
+          }
+          const destination = group[kind];
+          const existing = destination.get(step.line);
+          destination.set(step.line, existing ? { ...existing, count: existing.count + step.count,
             durationMs: (existing.durationMs ?? 0) + (step.durationMs ?? 0) } : step);
         }
       }
     }
+    this.applyDecorations();
+  }
 
+  private applyDecorations(): void {
+    if (!this.enabled) { return; }
     for (const editor of this.window.visibleTextEditors) {
-      const editorFsPath = path.normalize(editor.document.uri.fsPath);
+      const steps = this.stepsByFile.get(path.normalize(editor.document.uri.fsPath));
 
       const activeDecorations: vscode.DecorationOptions[] = [];
-      for (const step of activeSteps.values()) {
-        if (path.normalize(step.file) === editorFsPath && step.line > 0 && step.line <= editor.document.lineCount) {
+      for (const step of steps?.active.values() ?? []) {
+        if (step.line > 0 && step.line <= editor.document.lineCount) {
           const lineIndex = step.line - 1;
           const range = new vscode.Range(lineIndex, 0, lineIndex, 0);
           activeDecorations.push({ range });
@@ -139,8 +153,8 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
       }
 
       const completedDecorations: vscode.DecorationOptions[] = [];
-      for (const step of completedSteps.values()) {
-        if (path.normalize(step.file) === editorFsPath && step.line > 0 && step.line <= editor.document.lineCount) {
+      for (const step of steps?.completed.values() ?? []) {
+        if (step.line > 0 && step.line <= editor.document.lineCount) {
           const lineIndex = step.line - 1;
           const range = new vscode.Range(lineIndex, 0, lineIndex, 0);
           const duration = step.durationMs !== undefined ? `${step.durationMs}ms` : '';
@@ -162,12 +176,16 @@ export class ExecutionDecorationsManager implements vscode.Disposable {
   }
 
   private handleDocumentChange(event: vscode.TextDocumentChangeEvent): void {
-    if (event.contentChanges.length === 0) {
+    if (!this.enabled || !this.runs.size || !event.contentChanges.length) {
       return;
     }
     const fsPath = path.normalize(event.document.uri.fsPath);
-    for (const run of this.runs.values()) { run.invalidFiles.add(fsPath); }
-    this.applyDecorations();
+    const decorated = this.stepsByFile.delete(fsPath);
+    // An edit may precede the first step from a running worker.
+    for (const run of this.runs.values()) {
+      if (run.running || decorated) { run.invalidFiles.add(fsPath); }
+    }
+    if (decorated) { this.clearEditors(fsPath); }
   }
 
   dispose(): void {

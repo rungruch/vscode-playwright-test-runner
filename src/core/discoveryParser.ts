@@ -9,21 +9,20 @@ import {
 } from './model';
 
 /**
- * Parses the stdout of `playwright test --list --reporter=json` into the
- * internal discovery model. Tolerant of malformed output: the CLI may print
- * non-JSON noise (npm banners, warnings) before the JSON document, so the
- * first '{' is located before parsing.
+ * Parse a dedicated reporter file strictly. Only legacy stdout may contain
+ * package manager banners or config logs around the JSON document.
  */
 export function parseDiscoveryOutput(
-  stdout: string,
+  output: string,
   base: { id: string; cwd: string; configFile?: string },
+  source: 'file' | 'stdout' = 'stdout',
 ): DiscoveredConfig {
-  const report = extractJson(stdout);
+  const report = source === 'file' ? parseReport(output) : extractJson(output);
   const config: DiscoveredConfig = {
     id: base.id,
     cwd: base.cwd,
     configFile: base.configFile,
-    rootDir: base.cwd,
+    rootDir: path.resolve(base.cwd),
     projects: [],
     files: [],
     errors: [],
@@ -36,7 +35,7 @@ export function parseDiscoveryOutput(
 
   const rootDir = report.config?.rootDir;
   if (typeof rootDir === 'string' && rootDir.length > 0) {
-    config.rootDir = path.normalize(rootDir);
+    config.rootDir = path.resolve(base.cwd, rootDir);
   }
 
   const projectNames = new Set<string>();
@@ -208,8 +207,7 @@ function normalizeFile(file: string | undefined, config: DiscoveredConfig): stri
   if (typeof file !== 'string' || file.length === 0) {
     return undefined;
   }
-  const absolute = path.isAbsolute(file) ? file : path.resolve(config.rootDir, file);
-  return path.normalize(absolute);
+  return path.resolve(config.rootDir, file);
 }
 
 function isRootFileSuiteTitle(title: string, file: string, rootDir: string): boolean {
@@ -224,26 +222,42 @@ function portablePath(value: string): string {
   return path.posix.normalize(value.replaceAll('\\', '/'));
 }
 
-/**
- * Locates and parses the first JSON document in the output. Returns undefined
- * when no parseable document exists.
- */
-export function extractJson(stdout: string): JsonReport | undefined {
-  if (typeof stdout !== 'string') {
+function parseReport(text: string): JsonReport | undefined {
+  try {
+    const report = JSON.parse(text) as JsonReport;
+    return Array.isArray(report?.suites) || Array.isArray(report?.errors)
+      || typeof report?.config?.rootDir === 'string' || Array.isArray(report?.config?.projects)
+      ? report : undefined;
+  } catch {
     return undefined;
   }
-  let start = stdout.indexOf('{');
-  while (start !== -1) {
-    const candidate = stdout.slice(start);
-    try {
-      const parsed = JSON.parse(candidate);
-      if (parsed && typeof parsed === 'object') {
-        return parsed as JsonReport;
+}
+
+/** Scan noisy stdout once, skipping unrelated objects and braces inside strings. */
+export function extractJson(stdout: string): JsonReport | undefined {
+  if (typeof stdout !== 'string') { return undefined; }
+  const direct = parseReport(stdout);
+  if (direct) { return direct; }
+  const start = /\{\s*"/g;
+  let match;
+  while ((match = start.exec(stdout))) {
+    let depth = 1;
+    let quoted = false;
+    for (let i = match.index + 1; i < stdout.length; i++) {
+      const char = stdout[i];
+      if (quoted && char === '\\') { i++; continue; }
+      if (char === '"') { quoted = !quoted; continue; }
+      if (quoted) { continue; }
+      if (char === '{') { depth++; }
+      if (char === '}') { depth--; }
+      if (depth === 0) {
+        const report = parseReport(stdout.slice(match.index, i + 1));
+        if (report) { return report; }
+        start.lastIndex = i + 1;
+        break;
       }
-      return undefined;
-    } catch {
-      start = stdout.indexOf('{', start + 1);
     }
+    if (depth) { break; }
   }
   return undefined;
 }
@@ -267,29 +281,16 @@ export function parseErrorLocation(
   message: string,
   config: { rootDir: string },
 ): DiscoveredLocation | undefined {
-  // SyntaxError: tests/test.spec.ts: Unexpected reserved word 'await'. (5:8)
-  const parenMatch = message.match(/\b(?:SyntaxError|Error):\s*([^\s:()]+?):\s*.*?\s*\((\d+):(\d+)\)/);
-  if (parenMatch) {
-    const rawFile = parenMatch[1];
-    const file = path.isAbsolute(rawFile) ? path.normalize(rawFile) : path.normalize(path.resolve(config.rootDir, rawFile));
-    return {
-      file,
-      line: parseInt(parenMatch[2], 10),
-      column: parseInt(parenMatch[3], 10),
-    };
-  }
-  // Error: /path/to/test.spec.ts:5:8
-  const colonMatch = message.match(/\b(?:SyntaxError|Error):\s*([^\s:()]+):(\d+):(\d+)/);
-  if (colonMatch) {
-    const rawFile = colonMatch[1];
-    const file = path.isAbsolute(rawFile) ? path.normalize(rawFile) : path.normalize(path.resolve(config.rootDir, rawFile));
-    return {
-      file,
-      line: parseInt(colonMatch[2], 10),
-      column: parseInt(colonMatch[3], 10),
-    };
-  }
-  return undefined;
+  // Keep the drive colon in the path. Playwright reports either file: message (line:column)
+  // or file:line:column, and folder names may contain spaces or parentheses.
+  const match = message.match(/\b(?:SyntaxError|Error):[ \t]*((?:[A-Za-z]:[\\/])?[^:\r\n]+):[^\r\n]*?\((\d+):(\d+)\)/)
+    ?? message.match(/\b(?:SyntaxError|Error):[ \t]*((?:[A-Za-z]:[\\/])?[^:\r\n]+):(\d+):(\d+)/);
+  if (!match) { return undefined; }
+  return {
+    file: path.resolve(config.rootDir, match[1]),
+    line: parseInt(match[2], 10),
+    column: parseInt(match[3], 10),
+  };
 }
 
 const ANSI_REGEX = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'g');
