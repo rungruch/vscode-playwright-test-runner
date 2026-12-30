@@ -14,6 +14,7 @@ import {
   CompanionReporterEventDecoder,
   COMPANION_REPORTER_RUN_ID_ENV,
   COMPANION_REPORTER_STEPS_ENV,
+  projectReporterEnvironment,
 } from './core/companionLive';
 import { CompanionCliRunRequest, CompanionRunSummary } from './core/companionTypes';
 import { combineRunBatches } from './core/companionBatches';
@@ -180,6 +181,11 @@ export class CompanionCliRunner implements vscode.Disposable {
     let batchOutput = '';
     const decoder = new CompanionReporterEventDecoder(id);
     let liveTracker = new CompanionLiveRunTracker(target.cwd, summary.tests);
+    // --reporter replaces the project's reporters, including any configured HTML output.
+    const useProjectReporters = request.kind === 'companion-run' && Boolean(target.configFile);
+    const reporterArgs = useProjectReporters ? [] : [`--reporter=list,json,${this.reporterPath}`];
+    const commandPreview = (args: string[]) => quoteForTerminal(target.cli.executable,
+      [...target.cli.argsPrefix, ...args, ...reporterArgs]);
     const appendVisible = (text: string) => {
       if (!text || this.disposed) {
         return;
@@ -189,7 +195,7 @@ export class CompanionCliRunner implements vscode.Disposable {
       this.liveOutput.set(id, collectedOutput);
       this.output.append(id, text);
     };
-    appendVisible(`\x1b[2m${this.commandPreview(target, request.args)}\x1b[0m\n\n`);
+    appendVisible(`\x1b[2m${commandPreview(request.args)}\x1b[0m\n\n`);
     const publishLive = (next: CompanionRunSummary) => {
       if (next === currentBatch) {
         return;
@@ -258,11 +264,11 @@ export class CompanionCliRunner implements vscode.Disposable {
             completedTests: 0, activeTests: 0, failures: [], passed: 0, failed: 0, skipped: 0, flaky: 0 };
           liveTracker = new CompanionLiveRunTracker(target.cwd, batch.initialTests);
           if (batches.length > 1) {
-            appendVisible(`\nScope ${index + 1}/${batches.length}: ${this.commandPreview(target, batch.args)}\n`);
+            appendVisible(`\nScope ${index + 1}/${batches.length}: ${commandPreview(batch.args)}\n`);
           }
         }
         const resultFile = path.join(tempDirectory, `result-${index}.json`);
-        const running = spawnCommand(target.cli, [...batch.args, `--reporter=list,json,${this.reporterPath}`], {
+        const running = spawnCommand(target.cli, [...batch.args, ...reporterArgs], {
           cwd: target.cwd,
           env: {
             ...request.env,
@@ -270,9 +276,9 @@ export class CompanionCliRunner implements vscode.Disposable {
             NO_COLOR: undefined,
             DEBUG_COLORS: undefined,
             PLAYWRIGHT_FORCE_TTY: '0',
-            // Playwright's JSON reporter honours this path while stdout remains
-            // a compatible fallback for older supported releases.
-            PLAYWRIGHT_JSON_OUTPUT_NAME: resultFile,
+            ...(useProjectReporters
+              ? projectReporterEnvironment(this.reporterPath, resultFile)
+              : { PLAYWRIGHT_JSON_OUTPUT_NAME: resultFile }),
             [COMPANION_REPORTER_RUN_ID_ENV]: id,
             [COMPANION_REPORTER_STEPS_ENV]: collectSteps ? '1' : '0',
           },
@@ -427,10 +433,6 @@ export class CompanionCliRunner implements vscode.Disposable {
       }
     });
     return this.persistence;
-  }
-
-  private commandPreview(target: RunTarget, args: string[]): string {
-    return quoteForTerminal(target.cli.executable, [...target.cli.argsPrefix, ...args, `--reporter=list,json,${this.reporterPath}`]);
   }
 }
 

@@ -34,6 +34,7 @@ const fixtures = [
 
 for (const fixture of fixtures) {
   await verifyExactFileScope(fixture);
+  await verifyProjectReporters(fixture);
   await verifyFixture(fixture, false);
   await verifyFixture(fixture, true);
   await verifyFailureColors(fixture);
@@ -41,6 +42,60 @@ for (const fixture of fixtures) {
 }
 
 console.log('Companion reporter compatibility checks passed.');
+
+async function verifyProjectReporters(fixture) {
+  const require = createRequire(import.meta.url);
+  const { parseCompanionJsonReport } = require('../out/core/companionReport.js');
+  const { projectReporterEnvironment } = require('../out/core/companionLive.js');
+  const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'playwright-reporters-')));
+  try {
+    const cli = path.join(fixture.directory, 'node_modules', 'playwright', 'cli.js');
+    const configDir = path.join(directory, 'project');
+    const config = path.join(configDir, 'playwright.config.ts');
+    const defaultReport = path.join(directory, 'playwright-report', 'index.html');
+    const report = path.join(configDir, 'custom html', 'index.html');
+    const json = path.join(directory, 'project.json');
+    const resultFile = path.join(directory, 'companion.json');
+    await fs.mkdir(path.join(configDir, 'tests', 'nested'), { recursive: true });
+    await fs.writeFile(path.join(directory, 'package.json'), '{}');
+    await fs.writeFile(config, `export default {
+      testDir: './tests',
+      reporter: process.env.PROJECT_REPORTER === 'custom'
+        ? [['html', { outputFolder: 'custom html', open: 'always' }], ['json', { outputFile: ${JSON.stringify(json)} }]]
+        : process.env.PROJECT_REPORTER,
+    };`);
+    await fs.writeFile(path.join(configDir, 'tests', 'nested', 'example.spec.ts'),
+      `const { test } = require(${JSON.stringify(path.join(fixture.directory, 'node_modules', '@playwright', 'test'))});
+       test.describe('suite', () => test('example', () => { throw Error('intentional failure'); }));`);
+    for (const reporter of ['list', 'custom', 'html']) {
+      const runId = `project-reporters-${reporter}`;
+      const result = await run(process.execPath, [cli, 'test', '--config', config, '--trace=on'], {
+        cwd: directory, timeout: 30_000,
+        env: { ...process.env, PROJECT_REPORTER: reporter, PLAYWRIGHT_CODELENS_RUN_ID: runId,
+          ...projectReporterEnvironment(reporterPath, resultFile) },
+      });
+      assert.equal(result.code, 1, `${fixture.name} intentional failure: ${result.stderr}`);
+      assert.equal(reporterEvents(result.stdout, runId).filter(event => event.type === 'testEnd').length, 1);
+      const summary = parseCompanionJsonReport(await fs.readFile(resultFile, 'utf8'));
+      assert.deepEqual(summary.failures[0].titlePath, ['suite', 'example']);
+      assert.match(summary.failures[0].message, /intentional failure/);
+      assert.ok(summary.tests[0].tracePaths?.length);
+      if (reporter === 'html') {
+        assert.match(await fs.readFile(defaultReport, 'utf8'), /Playwright Test Report/);
+      } else {
+        await assert.rejects(fs.access(defaultReport), { code: 'ENOENT' });
+      }
+      if (reporter === 'custom') {
+        assert.match(await fs.readFile(report, 'utf8'), /Playwright Test Report/);
+        const project = parseCompanionJsonReport(await fs.readFile(json, 'utf8'));
+        assert.deepEqual(summary.tests, project.tests);
+      }
+      await fs.unlink(resultFile);
+    }
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
 
 async function verifyExactFileScope(fixture) {
   const require = createRequire(import.meta.url);

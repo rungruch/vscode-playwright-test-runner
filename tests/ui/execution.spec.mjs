@@ -2,10 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { test, expect } from './workbench.mjs';
 
-test('clicks Run Test in CodeLens and shows Test Explorer status and terminal output', async ({ workbench }) => {
-  const { page, runTest } = workbench;
+test('Run Test in CodeLens generates the configured HTML report alongside live results and output', async ({ workbench }) => {
+  const { page, runTest, workspace } = workbench;
+  const report = path.join(workspace, 'playwright-report', 'index.html');
+  expect(await fs.readdir(workspace)).not.toContain('playwright-report');
   await runTest('UI passing test');
   await expect(page.getByText('Last run passed · 1 passed · 0 failed · 0 flaky · 0 skipped', { exact: true })).toBeVisible();
+  expect(await fs.readFile(report, 'utf8')).toContain('Playwright Test Report');
   await expect(page.locator('.terminal-wrapper')).toBeVisible();
   await expect(page.locator('.terminal-wrapper')).toContainText('Companion run passed: 1/1 passed');
   await page.getByRole('treeitem', { name: /runner\.spec\.ts/ }).locator('.monaco-tl-twistie').click();

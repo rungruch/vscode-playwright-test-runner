@@ -7,6 +7,18 @@ export const COMPANION_REPORTER_EVENT_PREFIX = '\u001ePLAYWRIGHT_CODELENS_EVENT:
 export const COMPANION_REPORTER_EVENT_VERSION = 1;
 export const COMPANION_REPORTER_RUN_ID_ENV = 'PLAYWRIGHT_CODELENS_RUN_ID';
 export const COMPANION_REPORTER_STEPS_ENV = 'PLAYWRIGHT_CODELENS_STEPS';
+export const COMPANION_REPORTER_RESULT_ENV = 'PLAYWRIGHT_CODELENS_RESULT_FILE';
+
+/** Attach to the reporter list that Playwright resolves from the project config. */
+export function projectReporterEnvironment(reporterPath: string, resultFile: string): Record<string, string> {
+  return {
+    PW_TEST_REPORTER: reporterPath,
+    [COMPANION_REPORTER_RESULT_ENV]: resultFile,
+    // Older Playwright versions can keep the CLI alive serving the report after a failure.
+    PLAYWRIGHT_HTML_OPEN: 'never',
+    PW_TEST_HTML_REPORT_OPEN: 'never',
+  };
+}
 
 export interface CompanionReporterTest {
   id: string;

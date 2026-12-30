@@ -34,7 +34,7 @@ interface JsonSpec {
   tests?: JsonTest[];
 }
 
-interface JsonSuite {
+export interface JsonSuite {
   title?: string;
   file?: string;
   line?: number;
@@ -341,7 +341,8 @@ function visitSpec(
 }
 
 function sourceTitlePath(titles: string[], file?: string): string[] {
-  if (file && titles.length > 1 && (titles[0] === file || titles[0] === path.basename(file))) {
+  // A Windows file suite can still have backslashes when JSON file paths use forward slashes.
+  if (file && titles.length > 1 && (titles[0].replaceAll('\\', '/') === file.replaceAll('\\', '/') || titles[0] === path.basename(file))) {
     return titles.slice(1);
   }
   return titles;

@@ -28,7 +28,7 @@ export const test = base.extend({
         process.platform === 'win32' ? 'junction' : 'dir');
       await fs.writeFile(path.join(workspace, 'package.json'), JSON.stringify({ devDependencies: { '@playwright/test': '1.62.1' } }));
       await fs.writeFile(path.join(workspace, 'playwright.config.cjs'),
-        `module.exports = { testDir: '.', testMatch: 'runner.spec.ts', workers: 1, reporter: 'list', timeout: 60000 };\n`);
+        `module.exports = { testDir: '.', testMatch: 'runner.spec.ts', workers: 1, reporter: [['list'], ['html', { open: 'never' }]], timeout: 60000 };\n`);
       await fs.writeFile(path.join(report, 'index.html'), '<html><body>UI report from the originating workspace</body></html>');
       const source = `import { test, expect } from '@playwright/test';
 import { existsSync } from 'node:fs';
