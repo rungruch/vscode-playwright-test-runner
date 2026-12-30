@@ -378,7 +378,7 @@ function parseJsonObject(text: string): unknown {
 }
 
 export interface TestRunStatus {
-  status: 'running' | 'passed' | 'failed' | 'flaky';
+  status: 'running' | 'passed' | 'failed' | 'flaky' | 'cancelled';
   durationMs?: number;
   failure?: CompanionFailure;
 }
@@ -433,7 +433,7 @@ export function lookupRetainedTestStatus(
   { file, line, column, titlePath, titlePaths }: StatusQuery,
 ): { runId: string; result: TestRunStatus } | undefined {
   let remaining: readonly (string[] | undefined)[] = titlePaths && titlePaths.length > 1 ? titlePaths : [titlePath];
-  const runByStatus = new Map<CompanionTestStatus, string>();
+  const runByStatus = new Map<CompanionTestStatus | 'cancelled', string>();
   let failure: CompanionFailure | undefined;
   let durationMs: number | undefined;
   for (const run of history) {
@@ -457,10 +457,12 @@ export function lookupRetainedTestStatus(
         if (test.status === 'running' && run.status === 'running') {
           return { runId: run.id, result: { status: 'running' } };
         }
+        const status = run.status === 'cancelled' && (test.status === 'pending' || test.status === 'running')
+          ? 'cancelled' : test.status;
         if (test.durationMs !== undefined) { durationMs = (durationMs ?? 0) + test.durationMs; }
-        if (runByStatus.has(test.status)) { continue; }
-        runByStatus.set(test.status, run.id);
-        if (test.status === 'failed') {
+        if (runByStatus.has(status)) { continue; }
+        runByStatus.set(status, run.id);
+        if (status === 'failed') {
           failure = exact ? failureFor(indexes.failures, query) : indexes.failures.find(query);
         }
       }
@@ -473,6 +475,8 @@ export function lookupRetainedTestStatus(
   const flakyId = runByStatus.get('flaky') ?? (passedId ? failedId : undefined);
   if (flakyId) { return { runId: flakyId, result: { status: 'flaky', durationMs } }; }
   if (failedId) { return { runId: failedId, result: { status: 'failed', durationMs, failure } }; }
+  const cancelledId = runByStatus.get('cancelled');
+  if (cancelledId) { return { runId: cancelledId, result: { status: 'cancelled' } }; }
   if (runByStatus.size === 1 && passedId) {
     return { runId: passedId, result: { status: 'passed', durationMs } };
   }

@@ -189,6 +189,7 @@ function addTestStatusLens(
   }
   const title = {
     running: '$(sync~spin) Running…',
+    cancelled: '$(stop) Stopped',
     passed: durationMs !== undefined ? `$(pass) Passed (${formatDuration(durationMs)})` : '$(pass) Passed',
     failed: '$(error) Failed',
     flaky: '$(warning) Flaky',

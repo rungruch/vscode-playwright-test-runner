@@ -66,8 +66,11 @@ test('shows discovery failures in Problems and clears them after repairing the e
   await expect(page.getByText('Last run passed · 1 passed · 0 failed · 0 flaky · 0 skipped', { exact: true })).toBeVisible();
 });
 
-test('renders live step highlights and clears them on edit, tab changes, and cancellation', async ({ workbench }) => {
+test('shows Stopped in CodeLens on cancellation and clears live step highlights', async ({ workbench }) => {
   const { page, runTest, openFile, command, workspace, file, source, replaceEditor, modifier } = workbench;
+  const lenses = page.locator('.codelens-decoration:visible');
+  const running = lenses.filter({ hasText: 'Running…' });
+  const stopped = lenses.filter({ hasText: 'Stopped' });
   const waiting = () => page.locator('.view-lines span').evaluateAll(elements => elements.some(element =>
     element.ownerDocument.defaultView.getComputedStyle(element, '::after').content.includes('waiting')));
   await runTest('UI slow step');
@@ -76,11 +79,16 @@ test('renders live step highlights and clears them on edit, tab changes, and can
   await expect.poll(waiting).toBe(false);
   await openFile(file);
   await expect.poll(waiting).toBe(true);
+  await expect(running).toBeVisible();
   await command('Playwright: Cancel Running Companion Test');
   await expect(page.getByText(/Last run cancelled/)).toBeVisible();
   await expect.poll(waiting).toBe(false);
+  await expect(stopped).toBeVisible();
+  await expect(running).toHaveCount(0);
   await runTest('UI slow step');
   await expect.poll(waiting).toBe(true);
+  await expect(running).toBeVisible();
+  await expect(stopped).toHaveCount(0);
   await replaceEditor('// edited while running\n' + source);
   await expect.poll(waiting).toBe(false);
   await page.keyboard.press(`${modifier}+S`);

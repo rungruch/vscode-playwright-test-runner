@@ -24,6 +24,7 @@ export async function executeRun(deps: CommandDeps, target: RunTarget, title: st
       }
     },
     runManaged: async () => {
+      // Focus only at launch. Blurring the editor again at completion cancels VS Code's queued CodeLens refresh.
       void focusCompanionFor(target);
       return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true },
         async (_progress, token) => deps.runner.run(target, {
@@ -32,7 +33,6 @@ export async function executeRun(deps: CommandDeps, target: RunTarget, title: st
     },
     afterManaged: async () => {
       await deps.sidebar.refreshArtifacts(await currentTargets(deps));
-      await focusCompanionFor(target);
     },
   });
   if (autoTrace) { await openCompletedRunTrace(target, completed); }

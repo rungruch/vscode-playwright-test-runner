@@ -273,8 +273,19 @@ suite('lookupTestRunStatus', () => {
     assert.strictEqual(lookupRetainedTestStatus(history, 'missing', isActive, breaks), undefined);
   });
 
-  test('never revives a stale result when the latest matching case is pending, skipped or interrupted', () => {
-    for (const status of ['running', 'cancelled', 'incomplete', 'passed'] as const) {
+  test('reports cancellation only for unfinished tests and links to the cancelled run', () => {
+    for (const status of ['pending', 'running'] as const) {
+      const cancelled: CompanionRunSummary = { ...rerun, status: 'cancelled', tests: [passed, { ...failed, status }] };
+      const history = [cancelled, finishedSummary];
+      assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', () => false, breaks),
+        { runId: cancelled.id, result: { status: 'cancelled' } });
+      assert.deepStrictEqual(lookupRetainedTestStatus(history, 't1', () => false, works),
+        { runId: cancelled.id, result: { status: 'passed', durationMs: 42 } });
+    }
+  });
+
+  test('never revives a stale result when the latest matching case is pending, skipped or incomplete', () => {
+    for (const status of ['running', 'incomplete', 'passed'] as const) {
       const current: CompanionRunSummary = { ...rerun, status,
         tests: [{ ...passed, status: status === 'passed' ? 'skipped' : 'pending' }] };
       assert.strictEqual(lookupRetainedTestStatus([current, finishedSummary], 't1', () => status === 'running', works), undefined);

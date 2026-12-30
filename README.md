@@ -71,7 +71,7 @@ For example:
 
 Run actions in CodeLens, Test Explorer, the Command Palette, and editor menus all use the selected Playwright CLI config. Existing custom `companionRun` CodeLens entries remain aliases for `run`; including both produces one Run action.
 
-CodeLens shows each test’s latest result from the selected config’s retained run history. Rerunning one test keeps the results of untouched tests. Click a status to open the corresponding run output or jump to the recorded failure. Clearing history or reaching the history limit removes results whose runs are no longer retained.
+CodeLens shows each test’s latest result from the selected config’s retained run history. When you cancel a run, unfinished tests show **Stopped** and completed tests keep their results. Rerunning one test keeps the results of untouched tests. Click a status to open the corresponding run output or jump to the recorded failure. Clearing history or reaching the history limit removes results whose runs are no longer retained.
 
 Loop-generated tests remain one source declaration and appear as separate Test Explorer entries. A Run action selects one exact case. **Cases (N)…** lets you choose one exact case for Inspector or UI, combining the declaration line with file- and title-boundary-aware filtering.
 
