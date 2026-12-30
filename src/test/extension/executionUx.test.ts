@@ -131,7 +131,12 @@ suite('companion execution UX regressions', () => {
       assert.strictEqual(updates.at(-1)?.completed[0].durationMs, 100);
       assert.ok(updates.every(update => update.id === result.id));
       assert.deepStrictEqual(finishes, [result.id]);
-      assert.ok(statuses.length <= 3, `step-only events must not rebuild results: ${statuses.length}`);
+      // The timer may publish plan, testBegin or testEnd separately before the process exits.
+      // Step-only events must never publish the same run/test state again.
+      const states = statuses.map(run => `${run.status}/${run.tests?.[0]?.status ?? 'unplanned'}`);
+      assert.strictEqual(states[0], 'running/unplanned');
+      assert.strictEqual(states.at(-1), 'passed/passed');
+      assert.deepStrictEqual(states, [...new Set(states)], 'step-only events must not rebuild results');
       assert.ok(!result.output?.includes('\u001ePLAYWRIGHT_CODELENS_EVENT:'), 'step protocol stays out of the terminal');
       assert.ok(result.output?.includes('collectSteps=1'));
     } finally { subscription.dispose(); runner.dispose(); }

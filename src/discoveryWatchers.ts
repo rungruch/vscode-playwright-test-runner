@@ -124,21 +124,30 @@ export class DiscoveryWatchers implements vscode.Disposable {
       if (this.inventoryWatchers.has(root) || this.disposed) {
         continue;
       }
-      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'));
-      const changed = (uri: vscode.Uri, created: boolean) => {
-        if (path.relative(root, uri.fsPath).split(path.sep).some((part) =>
-          ['node_modules', '.git', 'out', 'dist', 'test-results', 'playwright-report', 'blob-report'].includes(part))) {
-          return;
-        }
-        const configChanged = isConfigFile(uri.fsPath) || this.callbacks.targets().some((target) => target.configFile === uri.fsPath);
-        const owners = [...this.inventoryRoots].filter(([, directories]) => directories.includes(root)).map(([id]) => id);
-        this.callbacks.refresh(uri.fsPath, configChanged, created && !configChanged, owners);
-      };
-      watcher.onDidCreate((uri) => changed(uri, true));
-      watcher.onDidChange((uri) => changed(uri, false));
-      watcher.onDidDelete((uri) => changed(uri, false));
+      // A recursive watcher can report only the new directory when a populated
+      // tree is moved in or its files are created before child watches attach.
+      const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**/*'));
+      watcher.onDidCreate(uri => this.inventoryChanged(root, uri, true));
+      watcher.onDidChange(uri => this.inventoryChanged(root, uri, false));
+      watcher.onDidDelete(uri => this.inventoryChanged(root, uri, false));
       this.inventoryWatchers.set(root, watcher);
     }
+  }
+
+  private async inventoryChanged(root: string, uri: vscode.Uri, created: boolean): Promise<void> {
+    const source = /\.(?:[cm]?[jt]s|[jt]sx)$/.test(uri.fsPath);
+    if (!source && !created) { return; }
+    if (path.relative(root, uri.fsPath).split(path.sep).some(part =>
+      ['node_modules', '.git', 'out', 'dist', 'test-results', 'playwright-report', 'blob-report'].includes(part))) {
+      return;
+    }
+    if (!source) {
+      const stat = await vscode.workspace.fs.stat(uri).then(value => value, () => undefined);
+      if (!stat || !(stat.type & vscode.FileType.Directory) || !this.inventoryWatchers.has(root)) { return; }
+    }
+    const configChanged = isConfigFile(uri.fsPath) || this.callbacks.targets().some(target => target.configFile === uri.fsPath);
+    const owners = [...this.inventoryRoots].filter(([, directories]) => directories.includes(root)).map(([id]) => id);
+    if (owners.length) { this.callbacks.refresh(uri.fsPath, configChanged, source && created && !configChanged, owners); }
   }
 
   private rebuildTestWatchers(): void {

@@ -139,7 +139,8 @@ suite('Playwright sidebar controls', () => {
       api.runner.run = async (_target, request) => { requests.push(request); return summary(request); };
       await vscode.commands.executeCommand('playwrightCodeLensRunner.runExplorerItem', node);
       assert.strictEqual(requests.length, 1);
-      assert.ok(requests[0].args.includes(`--output=${target.workspaceFolder.uri.fsPath}/custom output`));
+      const workspace = target.workspaceFolder.uri.fsPath.replaceAll('\\', '/');
+      assert.ok(requests[0].args.includes(`--output=${workspace}/custom output`), JSON.stringify(requests[0].args));
       assert.ok(requests[0].args.includes('--workers=2'));
       assert.ok(!requests[0].args.includes('--workers'));
       assert.ok(api.controls.state.custom.includes('companion.workers'));

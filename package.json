@@ -2,7 +2,7 @@
   "name": "playwright-codelens-runner",
   "displayName": "Playwright CodeLens Runner",
   "description": "Playwright CodeLens actions with companion CLI runs and scoped Inspector/UI commands",
-  "version": "5.0.1",
+  "version": "5.0.2",
   "publisher": "rungruch",
   "author": {
     "name": "rungruch"

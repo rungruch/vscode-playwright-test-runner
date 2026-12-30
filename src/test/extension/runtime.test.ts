@@ -10,6 +10,7 @@ import { isInventoryTarget } from '../../configDiscovery';
 import { CompanionCliRunRequest, CompanionRunSummary } from '../../core/companionTypes';
 import { PlaywrightDiagnosticsManager } from '../../diagnostics';
 import { DiscoveryService } from '../../discoveryService';
+import { DiscoveryWatchers } from '../../discoveryWatchers';
 import { RunTarget } from '../../runTarget';
 import { Settings } from '../../settings';
 import { ArtifactService } from '../../artifactService';
@@ -290,6 +291,39 @@ suite('responsive editor and concurrent companion runs', () => {
       cancellation.dispose();
       await configuration.update('codeLens.fastStaticDiscovery', previousStatic, vscode.ConfigurationTarget.Global);
       await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('refreshes inventory owners when only the new directory is reported', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'inventory-directory-'));
+    const folder = vscode.Uri.file(path.join(root, 'added'));
+    const data = vscode.Uri.file(path.join(root, 'data.json'));
+    const target = fakeTarget(root);
+    const events: string[] = [];
+    const watchers = new DiscoveryWatchers({
+      targets: () => [target], subscribed: () => true, reset: () => undefined, closed: () => undefined,
+      refresh: (file, rescan, broad, owners) => {
+        assert.strictEqual(rescan, false);
+        assert.strictEqual(broad, false);
+        assert.deepStrictEqual(owners, [target.id]);
+        events.push(file);
+      },
+    });
+    try {
+      await fs.mkdir(path.join(folder.fsPath, 'nested'), { recursive: true });
+      await fs.writeFile(path.join(folder.fsPath, 'nested', 'new.spec.ts'), '');
+      await fs.writeFile(data.fsPath, '{}');
+      watchers.updateInventory(target.id, {
+        id: target.id, cwd: root, rootDir: root, projects: [], files: [], errors: [],
+      }, false);
+      // Simulate a watcher that never emitted the child file's create event.
+      const inventory = watchers as unknown as { inventoryChanged(root: string, uri: vscode.Uri, created: boolean): Promise<void> };
+      await inventory.inventoryChanged(root, data, true);
+      await inventory.inventoryChanged(root, folder, true);
+      assert.deepStrictEqual(events, [folder.fsPath]);
+    } finally {
+      watchers.dispose();
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 

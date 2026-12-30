@@ -1,5 +1,10 @@
 # Change Log
 
+## 5.0.2 - 2026-12-30
+
+- Refresh Test Explorer when a watcher reports a newly created directory without reporting the test files inside it.
+- Check normalized Windows paths in custom CLI arguments and verify that live updates publish distinct test states across different process timings.
+
 ## 5.0.1 - 2026-12-30
 
 - Share discovery between Test Explorer and CodeLens when saving a single known test file. Rebuild affected inventories when watched helpers change.
